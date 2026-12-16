@@ -1,9 +1,10 @@
 <script lang="ts">
   // An album's, playlist's or artist's head: the cover, the title, who, what the list holds ("2026 · 4 songs ·
   // 8:00 · MP3 128 kbps"), Play and Shuffle (dimmed until the songs are read, and on a list with none,
-  // `playable`), and the page's own buttons (the seal, what the core offers for its songs, a menu). A right
-  // click on the cover or the title opens the menu of the page's `item` (its `itemMark`). The page and the
-  // chrome wear the season's paper dyed with the cover except in Midnight.
+  // `playable`), and the page's own buttons (the seal, what the core offers for its songs, a menu); `lead`, a
+  // line of the list's own in place of what it holds (a genre's views). A right click on the cover or the
+  // title opens the menu of the page's `item` (its `itemMark`). The page and the chrome wear the season's
+  // paper dyed with the cover except in Midnight.
   import type { Snippet } from "svelte";
   import { lendCover } from "../state/lend.svelte";
   import type { itemMark } from "../state/menus";
@@ -26,7 +27,8 @@
     actions,
     item,
     record,
-  }: { cover?: string; title: string; round?: boolean; fallback?: string; by?: Snippet; label?: string; onplay: (shuffle: boolean) => void; playable?: boolean; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string } = $props();
+    lead,
+  }: { cover?: string; title: string; round?: boolean; fallback?: string; by?: Snippet; label?: string; onplay: (shuffle: boolean) => void; playable?: boolean; actions?: Snippet; item?: ReturnType<typeof itemMark>; record?: string; lead?: Snippet } = $props();
 
   // The cover's colors, lent to the page and the chrome while it is open; the season's until they come. The
   // page of one `record` (its id) keeps those of the first cover it had.
@@ -38,7 +40,7 @@
   <div class="text">
     <h1 {...item}>{title}</h1>
     {#if by}<div class="by">{@render by()}</div>{/if}
-    {#if label && !ui.wide}<div class="label">{@render held()}</div>{/if}
+    {#if label && !ui.wide && !lead}<div class="label">{@render held()}</div>{/if}
     <div class="hero-actions">
       <button class="pill" disabled={!playable} data-key-play onclick={() => onplay(false)}><Icon name="play-solid" />{W.play}</button>
       <button class="pill quiet shuffle" disabled={!playable} data-key-shuffle aria-label={W.shuffle} title={W.shuffle} onclick={() => onplay(true)}><Icon name="shuffle" /><span>{W.shuffle}</span></button>
@@ -48,7 +50,8 @@
   </div>
 </div>
 <!-- On a wide window what the list holds stands on a line of its own over it, as the desktop's. -->
-{#if ui.wide}<div class="info clip">{@render held()}</div>{/if}
+{#if lead}<div class="lead">{@render lead()}</div>
+{:else if ui.wide}<div class="info clip">{@render held()}</div>{/if}
 <!-- What the list holds fades in when the page's answer brings it, and from one count to the next. -->
 {#snippet held()}{#key label}<span in:fade={{ duration: still() ? 0 : motion.fadeMs }}>{label}</span>{/key}{/snippet}
 
@@ -98,6 +101,12 @@
   }
   .grow {
     flex: 1;
+  }
+  /* The list's own line, where what it holds would stand: its height on a wide window. */
+  .lead {
+    display: flex;
+    align-items: center;
+    margin-bottom: 14px;
   }
   /* The desktop's head on a wide window: the cover 270 px, the name 70 px down its side, the buttons at its
      foot: Shuffle a bare glyph before Play, as on Android. */
@@ -149,6 +158,10 @@
     .hero-actions :global(.glyph .icon) {
       width: 24px;
       height: 24px;
+    }
+    .lead {
+      min-height: 48px;
+      margin-bottom: 16px;
     }
     .info {
       height: 49px;

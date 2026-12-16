@@ -16,7 +16,7 @@
   import Reads from "./Reads.svelte";
   import { PLACES, sectionPage } from "./TopPill.svelte";
 
-  let { title = "", back = false, narrow = false, section, error, ready = true, sketch = "Genres", known = false, head, children }: { title?: string; back?: boolean; narrow?: boolean; section?: string; error?: Failure | string; ready?: boolean; sketch?: string; /** The sketch's page head shows already (its title): no head is sketched. */ known?: boolean; head?: Snippet; children: Snippet } = $props();
+  let { title = "", back = false, narrow = false, section, error, ready = true, sketch = "Genres", head, children }: { title?: string; back?: boolean; narrow?: boolean; section?: string; error?: Failure | string; ready?: boolean; sketch?: string; head?: Snippet; children: Snippet } = $props();
   const heading = $derived(section ? W.library : title);
   let sections = $state<string[]>([]);
   $effect(() => {
@@ -67,7 +67,7 @@
     </div>
   {/if}
   {#if headBelow && head}<div class="section-head">{@render head()}</div>{/if}
-  <Reads ready={ready || !!error} reading={sketch} {known} />
+  <Reads ready={ready || !!error} reading={sketch} />
   {#if error}<p class="empty">{typeof error === "string" ? error : W.pageFailed(error)}</p>
   {:else if ready}{@render children()}{/if}
 </div>

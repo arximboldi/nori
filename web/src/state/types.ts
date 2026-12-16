@@ -53,13 +53,14 @@ export type SongAt = { id: string; source: string | null };
 /** A playlist by its id and where it is kept. */
 export type PlaylistAt = Kept & { id: string };
 /** How a genre's or a decade's page shows its songs (the core's `SongsView`, by name). */
-export type SongsView = "albums" | "songs";
+export type SongsView = "albums" | "artists" | "songs";
 /** An artist of a page's songs, and how many of them are theirs (the core's `SongArtist`). */
 export type SongArtist = { artist: Artist; songs: number };
-/** A genre's or a decade's songs and how its Albums view shows them (the core's `SongGroups`): the views it
- * offers (none: its songs alone), its albums, its artists with the most songs first and `byName` their places
- * A–Z, how many songs are on no album (`loose`) and in all (`songCount`). */
-export type GroupedSongs = { songs: Song[]; views: SongsView[]; albums: Album[]; artists: SongArtist[]; byName: number[]; loose: number; songCount: number };
+/** A genre's or a decade's page as the worker holds it (`grouped_read`, the core's `GroupedPage`): the number
+ * it is held by (`page`), the views it offers (none: its songs alone), its songs, albums and artists as the
+ * views' rows index them, how many songs are on no album (`loose`) and in all (`songCount`), and its picture
+ * (`covers`). */
+export type GroupedPage = { page: number; views: SongsView[]; songs: Song[]; albums: Album[]; artists: SongArtist[]; loose: number; songCount: number; covers: string[] };
 /** As the server names it: the name is `value`. */
 /** A genre with songs, as the core lists them (`genres_listed`): a cover of its songs where it has one. */
 export type Genre = { name: string; songCount: number; cover?: string };

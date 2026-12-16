@@ -380,44 +380,93 @@ if (!only || only.includes("lists")) {
 }
 
 if (!only || only.includes("grouped")) {
-  // A genre's page by album, as Android's (every fixture is of genre Test): its views as pills, Albums
-  // first; the artists' shelf, the most songs first, over the albums' grid; the shelf's title opens every
-  // artist A–Z with how many songs each, and Back comes to the page; the songs pill lists the songs, and the
-  // choice is kept for a decade's page too.
+  // A genre's page as Android's (every fixture is of genre Test): its views as three pills, Albums first; the
+  // albums' grid the pill counts; the Artists pill shows every artist as round cards on the same page, each
+  // with how many songs; each view's bar orders it (an order picked is kept and shown again on the next
+  // visit), Find and the Filter narrow it, and the Songs pill lists the songs; the view left is kept for a
+  // decade's page too.
+  const cards = (sel) => page.$$eval(sel, (c) => c.map((x) => ({ name: x.querySelector(".title").textContent, sub: x.querySelector(".sub")?.textContent ?? "" })));
+  /** Whether the view's cards (or rows) come to number from `lo` to `hi` within 10 s. */
+  const comes = (sel, lo, hi = lo) => page.waitForFunction((s, l, h) => (n => n >= l && n <= h)(document.querySelectorAll(s).length), { timeout: 10000, polling: 50 }, sel, lo, hi).then(() => true, () => false);
   await ask("songs_view", "albums");
   await hash("#/genre/Test", "genre");
   await page.waitForSelector(".views .chip", { timeout: 10000 });
   const pills = await page.$$eval(".views .chip", (c) => c.map((x) => ({ text: x.textContent, on: x.classList.contains("on"), view: x.dataset.view })));
-  const shelf = await page.$$eval(".artists .card", (c) => c.map((x) => ({ name: x.querySelector(".title").textContent, sub: x.querySelector(".sub")?.textContent ?? "" })));
+  const count = (view) => Number(pills.find((p) => p.view === view)?.text.match(/\d+/)?.[0] ?? 0);
+  await page.waitForSelector(".albums .card", { timeout: 10000 });
   const grid = await page.$$eval(".albums .card", (c) => c.length);
-  const songs = Number(pills[1]?.text.match(/\d+/)?.[0] ?? 0);
-  await page.evaluate(() => (window.nori.page = undefined));
-  await page.click(".artists .section-title");
-  await page.waitForFunction(() => location.hash.endsWith("/artists") && window.nori.page === "genre", { timeout: 30000 });
-  await page.waitForSelector(".rows .row", { timeout: 10000 });
-  const listed = await page.$$eval(".rows .row", (r) => r.map((x) => ({ name: x.querySelector(".clip").textContent, sub: x.querySelector(".sub").textContent })));
-  await page.evaluate(() => history.back());
-  await page.waitForSelector(".views .chip", { timeout: 30000 });
-  const back = await page.evaluate(() => location.hash);
+  const hero = await page.$eval(".hero h1", (h) => h.textContent);
+  await page.click('.views .chip[data-view="artists"]');
+  await page.waitForSelector(".artists .card", { timeout: 10000 });
+  const artistsHash = await page.evaluate(() => location.hash);
+  const artists = await cards(".artists .card");
+  const round = await page.$eval(".artists .card", (c) => c.classList.contains("round") || !!c.querySelector(".round, [class*=round]"));
+  // An order picked from the bar: the artists by it, kept and shown again once the page opens again.
+  const before = JSON.parse(await ask("grouped_order", "artists"));
+  const target = before.name === "name" ? "songs" : "name";
+  await page.click(".bar .order");
+  await pickInMenu(target === "name" ? "Name" : "Songs");
+  await page.waitForFunction((t) => document.querySelector(".bar .order")?.textContent.trim().startsWith(t), { timeout: 10000 }, target === "name" ? "Name" : "Songs");
+  await new Promise((r) => setTimeout(r, 300));
+  const ordered = await cards(".artists .card");
+  const kept = JSON.parse(await ask("grouped_order", "artists"));
+  // Find narrows the artists to those whose name has what is typed.
+  const typed = artists[artists.length - 1].name.slice(0, 3);
+  await page.type(".bar input[type=search]", typed);
+  // Each key typed narrows them again: until what shows is what all of it keeps.
+  const narrowed = await page
+    .waitForFunction((t) => {
+      const names = [...document.querySelectorAll(".artists .card .title")].map((x) => x.textContent.toLowerCase());
+      return names.length > 0 && names.every((n) => n.includes(t));
+    }, { timeout: 10000, polling: 50 }, typed.toLowerCase())
+    .then(() => true, () => false);
+  const found = await cards(".artists .card");
+  await page.$eval(".bar input[type=search]", (i) => {
+    i.value = "";
+    i.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await comes(".artists .card", artists.length);
+  // The Songs view: every song, then a year from its Filter narrows them, its chip taking the filter off.
   await page.click('.views .chip[data-view="songs"]');
   await page.waitForSelector(".songs li", { timeout: 10000 });
+  await comes(".songs li", count("songs"));
   const rows = await page.$$eval(".songs li", (l) => l.length);
-  const kept = await ask("songs_view");
+  await page.click(".bar .filter");
+  await page.waitForFunction(() => [...document.querySelectorAll("dialog.menu button.group-row")].some((b) => b.textContent.includes("Year")), { timeout: 10000 });
+  for (const b of await page.$$("dialog.menu button.group-row")) if ((await b.evaluate((x) => x.textContent)).includes("Year")) await b.click();
+  await page.waitForFunction(() => document.querySelectorAll("dialog.menu .group.scroll .group-row").length > 1, { timeout: 10000 });
+  const year = await page.$$eval("dialog.menu .group.scroll .group-row", (r) => r[r.length - 1].textContent.trim());
+  await page.$$eval("dialog.menu .group.scroll .group-row", (r) => r[r.length - 1].click());
+  await page.waitForSelector("dialog.menu .text-action");
+  await page.$$eval("dialog.menu .text-action", (b) => b[b.length - 1].click());
+  await page.waitForSelector(".bar .active-filter", { timeout: 10000 });
+  const yearRows = (await comes(".songs li", 1, rows - 1)) ? await page.$$eval(".songs li", (l) => l.length) : 0;
+  const chip = await page.$eval(".bar .active-filter", (c) => c.textContent.trim());
+  await page.click(".bar .active-filter");
+  const unfiltered = await comes(".songs li", rows);
+  const view = await ask("songs_view");
+  // Opened again: the order kept shows on the Artists bar.
+  await hash("#/genre/Test", "genre");
+  await page.click('.views .chip[data-view="artists"]');
+  await page.waitForSelector(".artists .card", { timeout: 10000 });
+  const reopened = await page.$eval(".bar .order", (b) => b.textContent.trim());
+  await page.click('.views .chip[data-view="songs"]');
   const decade = (await read({ kind: "decades" })).decades[0]?.start;
   await hash(`#/decade/${decade}`, "decade");
   await page.waitForSelector(".views .chip", { timeout: 10000 });
   const decadeShown = await page.$eval(".views .chip.on", (c) => c.dataset.view);
-  await page.click('.views .chip[data-view="albums"]');
-  await page.waitForSelector(".albums .card", { timeout: 10000 });
   const counts = (v) => v.map((a) => Number(a.sub.match(/\d+/)?.[0] ?? 0));
   const byName = (v) => v.every((x, i) => i === 0 || v[i - 1].localeCompare(x, undefined, { sensitivity: "base", numeric: true }) <= 0);
-  report.grouped = { pills, shelf: shelf.length, grid, listed: listed.length, rows, kept, decade, decadeShown };
-  expect(pills.length === 2 && pills[0].view === "albums" && pills[0].on && !pills[1].on && /^\d+ albums?$/.test(pills[0].text) && /^\d+ songs?$/.test(pills[1].text), "a genre's views as two pills, Albums shown first");
-  expect(grid > 1 && pills[0].text.startsWith(`${grid} `), "the genre's albums as the grid the pill counts");
-  expect(shelf.length > 1 && counts(shelf).every((n, i, v) => n > 0 && (i === 0 || v[i - 1] >= n)), "its artists' shelf, the most songs first, each with how many");
-  expect(listed.length === shelf.length && byName(listed.map((a) => a.name)) && listed.every((a) => /^\d+ songs?$/.test(a.sub)), "the shelf's title lists every artist A–Z, with how many songs");
-  expect(back === "#/genre/Test" && rows === songs && kept === "songs", "Back to the page, its songs pill lists them all, kept");
-  expect(decadeShown === "songs", "a decade's page opens in the view left on a genre's");
+  const most = (v) => counts(v).every((n, i, c) => i === 0 || c[i - 1] >= n);
+  report.grouped = { pills, grid, hero, artists: artists.length, before, kept, typed, found: found.length, rows, year, yearRows, reopened, view, decade, decadeShown };
+  expect(pills.length === 3 && pills.map((p) => p.view).join() === "albums,artists,songs" && pills[0].on && /^\d+ albums?$/.test(pills[0].text) && /^\d+ artists?$/.test(pills[1].text) && /^\d+ songs?$/.test(pills[2].text), "a genre's views as three pills, Albums shown first");
+  expect(hero === "Test" && grid > 1 && grid === count("albums"), "under the genre's head, its albums as the grid the pill counts");
+  expect(artistsHash === "#/genre/Test" && artists.length === count("artists") && round && artists.every((a) => /^\d+ songs?$/.test(a.sub)), "the Artists pill shows every artist on the page, round, with how many songs");
+  expect((before.name === "songs" && !before.reversed ? most(artists) : true) && (target === "name" ? byName(ordered.map((a) => a.name)) : most(ordered)), "the artists in the bar's order");
+  expect(kept.name === target && !kept.reversed && reopened.startsWith(target === "name" ? "Name" : "Songs"), "the order picked is kept and shown on the next visit");
+  expect(narrowed && found.length < artists.length && found.every((a) => a.name.toLowerCase().includes(typed.toLowerCase())), "Find narrows the artists by name");
+  expect(rows === count("songs") && yearRows > 0 && chip === year && unfiltered, "the Songs view lists every song, a year from its Filter narrows them, its chip takes it off");
+  expect(view === "songs" && decadeShown === "songs", "a decade's page opens in the view left on a genre's");
 }
 
 if (!only || only.includes("profile")) {

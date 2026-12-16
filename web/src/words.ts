@@ -263,10 +263,12 @@ export const W = localized({
   notCompilations: "Not compilations",
   nothingMatchesFilter: "Nothing matches these filters",
   nothingMatches: (q: string) => tf("Nothing matches \"%1$s\"", q),
-  /** The album grid's orders, by the server's names (`album_sorts`). */
+  /** The album grid's orders, by the server's names (`album_sorts`); a genre's albums by artist without
+   * the shelves (`grouped_sorts`). */
   albumSorts: {
     alphabeticalByName: "Title",
     artistRows: "Artist",
+    alphabeticalByArtist: "Artist",
     byYear: "Year",
     newest: "Added",
     frequent: "Most played",
@@ -468,6 +470,7 @@ export const W = localized({
   failed: (why: string) => tf("Something went wrong: %1$s", why),
   songCount: (n: number) => tp("songs", n, "%d song", "%d songs"),
   albumCount: (n: number) => tp("albums", n, "%d album", "%d albums"),
+  artistCount: (n: number) => tp("artists", n, "%d artist", "%d artists"),
   /** A list's head: "8 songs · 36:28". */
   /** What plays next in the queue: its song count, then its length when known. */
   nextCaption: (n: number, seconds: number) => (seconds > 0 ? W.listCaption(n, seconds) : W.songCount(n)),
