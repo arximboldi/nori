@@ -408,6 +408,40 @@ fn artist_page(token: u64, v: &nori_core::ArtistDetail, about: Option<&nori_core
     })
 }
 
+/// A genre's page, the classic iPod's way down a genre: its artists, those with the most of its songs first
+/// (`ns`, how many; the section's `az`, their places A–Z, for the list its heading opens), its albums, each
+/// opening the whole album, then all its songs under its hero, as a mix's page has them, kept for `token`
+/// to play from a tap and for Play and Shuffle. Where none of its songs is on an album, the songs alone.
+/// The iPod lists both at once, so it keeps no Albums or Songs choice, and its songs on no album are among
+/// the songs.
+fn genre_page(token: u64, name: &str, cover: Option<String>, grouped: nori_core::browse::GroupedSongs) -> Value {
+    let nori_core::browse::GroupedSongs { songs, groups } = grouped;
+    let seconds: u64 = songs.iter().map(|s| s.duration as u64).sum();
+    let mut sections = Vec::new();
+    if !nori_core::browse::songs_views(&groups).is_empty() {
+        if !groups.artists.is_empty() {
+            let at: HashMap<nori_core::ItemKey, usize> = groups.artists.iter().enumerate().map(|(i, a)| (nori_core::Keyed::key(&a.artist), i)).collect();
+            let az: Vec<usize> = nori_core::pages::song_artists_by_name(groups.artists.clone()).iter().filter_map(|a| at.get(&nori_core::Keyed::key(&a.artist)).copied()).collect();
+            let items = groups.artists.iter().map(|a| {
+                let mut v = artist_json(&a.artist);
+                v["ns"] = json!(a.songs);
+                v
+            });
+            let mut s = section("artists", true, items.collect());
+            s["az"] = json!(az);
+            sections.push(s);
+        }
+        sections.push(section("albums", true, groups.albums.iter().map(album_json).collect()));
+    }
+    sections.push(songs_section("songs", &songs, 0));
+    let v = json!({
+        "head": { "k": "genre", "id": name, "t": name, "c": cover, "n": songs.len(), "count": songs.len(), "sec": seconds },
+        "sections": sections,
+    });
+    let list = keep_list(token, songs, Some(PageOrigin::new(OriginKind::Genre, name)));
+    with_list(v, list)
+}
+
 fn album_page(v: &nori_core::AlbumDetail) -> Value {
     let a = &v.album;
     json!({
@@ -1086,18 +1120,9 @@ pub(crate) fn read(token: u64, kind: i32, arg: String) {
             })),
             _ => None,
         }),
-        // A genre's songs under its hero, as a mix's page: a cover of them, Play and Shuffle.
-        PAGE_GENRE => match nori_core::transport::block_on(client.genre_songs(arg.clone())) {
-            Ok(songs) => {
-                let seconds: u64 = songs.iter().map(|s| s.duration as u64).sum();
-                let cover = core.genre_cover(arg.clone()).ok().flatten();
-                let v = json!({
-                    "head": { "k": "genre", "id": arg, "t": arg, "c": cover, "n": songs.len(), "count": songs.len(), "sec": seconds },
-                    "sections": [songs_section("songs", &songs, 0)],
-                });
-                let list = keep_list(token, songs, Some(PageOrigin::new(OriginKind::Genre, arg.as_str())));
-                send(token, &with_list(v, list));
-            }
+        // A genre's artists and albums over its songs, under its hero ([`genre_page`]).
+        PAGE_GENRE => match nori_core::transport::block_on(client.genre_grouped(arg.clone())) {
+            Ok(grouped) => send(token, &genre_page(token, &arg, core.genre_cover(arg.clone()).ok().flatten(), grouped)),
             Err(e) => send_error(token, &e),
         },
         // Top-level music folders (`Read::FolderIndex`).
@@ -1789,7 +1814,8 @@ pub extern "C" fn nori_ios_sketch(kind: i32) -> *mut c_char {
             PAGE_ALBUM | PAGE_DOWNLOADED_ALBUM => Reading::Album,
             PAGE_ARTIST | PAGE_DOWNLOADED_ARTIST => Reading::Artist,
             PAGE_PLAYLIST | PAGE_DOWNLOADED_PLAYLIST => Reading::Playlist,
-            PAGE_MIX | PAGE_SMART | PAGE_GENRE | PAGE_FOLDER => Reading::Mix,
+            PAGE_MIX | PAGE_SMART | PAGE_FOLDER => Reading::Mix,
+            PAGE_GENRE => Reading::Grouped,
             _ => return std::ptr::null_mut(),
         };
         let part = |s: Sketch| {
@@ -3110,6 +3136,39 @@ mod tests {
         assert_eq!((kept.len(), origin), (2, Some(PageOrigin::new(OriginKind::Artist, "yt-UC1"))));
         let server = artist_page(79, &nori_core::ArtistDetail::new(artist, vec![], vec![]), None);
         assert_eq!(server["sections"].as_array().map(Vec::len), Some(0), "no songs, no section");
+    }
+
+    /// A genre's page goes down to its artists, the most songs first (A–Z by `az`), and its albums, over all
+    /// its songs, which Play plays from the genre; with no album among them, the songs alone.
+    #[test]
+    fn a_genres_page_offers_its_artists_and_albums_over_its_songs() {
+        let _turn = lock(&ABI_IN_USE);
+        forget_lists();
+        let s = |id: &str, artist: &str, album: Option<&str>| Song {
+            id: id.into(),
+            artist: artist.into(),
+            artist_id: Some(format!("ar-{artist}")),
+            album_id: album.map(|a| format!("al-{a}")),
+            album: album.unwrap_or_default().into(),
+            ..Song::default()
+        };
+        let songs = vec![s("1", "Zoot", Some("Z")), s("2", "Bird", Some("B")), s("3", "Bird", Some("B")), s("4", "Bird", None)];
+        let groups = nori_core::pages::song_groups(&songs);
+        let v = genre_page(90, "Jazz", None, nori_core::browse::GroupedSongs { songs: songs.clone(), groups });
+        let keys: Vec<&str> = v["sections"].as_array().unwrap().iter().map(|s| s["key"].as_str().unwrap()).collect();
+        assert_eq!(keys, ["artists", "albums", "songs"]);
+        let artists = &v["sections"][0];
+        assert_eq!((artists["items"][0]["t"].as_str(), artists["items"][0]["ns"].as_u64()), (Some("Bird"), Some(3)), "the most songs first");
+        assert_eq!(artists["az"], json!([0, 1]));
+        let albums: Vec<&str> = v["sections"][1]["items"].as_array().unwrap().iter().map(|a| a["id"].as_str().unwrap()).collect();
+        assert_eq!(albums, ["al-Z", "al-B"]);
+        assert_eq!(v["sections"][2]["items"].as_array().map(Vec::len), Some(4), "every song, those on no album too");
+        let (kept, origin) = list_songs(v["list"].as_u64().unwrap()).unwrap();
+        assert_eq!((kept.len(), origin), (4, Some(PageOrigin::new(OriginKind::Genre, "Jazz"))));
+
+        let loose = vec![s("5", "Bird", None)];
+        let v = genre_page(91, "Bebop", None, nori_core::browse::GroupedSongs { groups: nori_core::pages::song_groups(&loose), songs: loose });
+        assert_eq!(v["sections"].as_array().map(|s| s.iter().map(|s| s["key"].clone()).collect::<Vec<_>>()), Some(vec![json!("songs")]), "no album: the songs alone");
     }
 
     /// An artist page's about part: the biography and the pages to read on over its releases, the similar

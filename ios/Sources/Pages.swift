@@ -130,7 +130,7 @@ final class ItemCell: UITableViewCell {
             line = numbered ? (item.seconds > 0 ? Fmt.clock(ms: item.seconds * 1000) : "")
                 : [item.subtitle, item.seconds > 0 ? Fmt.clock(ms: item.seconds * 1000) : ""].filter { !$0.isEmpty }.joined(separator: " · ")
         case "artist":
-            line = item.count > 0 ? Say.albums(item.count) : ""
+            line = item.songs > 0 ? Say.songs(item.songs) : item.count > 0 ? Say.albums(item.count) : ""
         case "playlist":
             line = item.count > 0 ? Say.songs(item.count) : item.subtitle
         case "genre":
@@ -260,7 +260,7 @@ final class CardCell: UICollectionViewCell {
         title.textColor = look.ink
         let line: String
         switch item.kind {
-        case "artist": line = item.count > 0 ? Say.albums(item.count) : ""
+        case "artist": line = item.songs > 0 ? Say.songs(item.songs) : item.count > 0 ? Say.albums(item.count) : ""
         case "playlist": line = item.count > 0 ? Say.songs(item.count) : item.subtitle
         case "album" where item.subtitle.isEmpty: line = item.year > 0 ? "\(item.year)" : ""
         default: line = item.subtitle
