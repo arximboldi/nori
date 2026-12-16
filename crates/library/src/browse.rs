@@ -488,6 +488,7 @@ const ARTISTS_SORT_KEY: &str = "artists.sort";
 const PLAYLISTS_SORT_KEY: &str = "playlists.sort";
 const GENRES_SORT_KEY: &str = "genres.sort";
 const LIBRARY_SORT_KEY: &str = "library.sort";
+const SONGS_VIEW_KEY: &str = "songs.view";
 const LIBRARY_REVERSED_KEY: &str = "library.reversed";
 const ALBUMS_REVERSED_KEY: &str = "albums.reversed";
 const SONGS_REVERSED_KEY: &str = "songs.reversed";
@@ -617,6 +618,55 @@ pub fn library_sort_saved(prefs: std::collections::HashMap<String, String>) -> L
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn library_sort_kept(sort: LibrarySort) -> ListPref {
     ListPref { key: LIBRARY_SORT_KEY.into(), value: sort.name().into() }
+}
+
+/// How a genre's or a decade's page shows its songs. One choice serves both, kept as it was left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
+pub enum SongsView {
+    /// Their albums, under a shelf of their artists ([`crate::pages::SongGroups`]).
+    Albums,
+    Songs,
+}
+
+impl SongsView {
+    const ALL: [SongsView; 2] = [SongsView::Albums, SongsView::Songs];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SongsView::Albums => "albums",
+            SongsView::Songs => "songs",
+        }
+    }
+
+    pub fn of_name(name: &str) -> Option<SongsView> {
+        SongsView::ALL.into_iter().find(|v| v.name() == name)
+    }
+}
+
+/// The views a page of songs grouped as `groups` offers, in their order: none when no song is on an
+/// album, the songs then being all there is to show.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn songs_views(groups: &crate::pages::SongGroups) -> Vec<SongsView> {
+    if groups.albums.is_empty() { Vec::new() } else { SongsView::ALL.to_vec() }
+}
+
+/// The view pages of songs were left in, Albums the first time: what one sketches while it reads.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn songs_view_saved(prefs: std::collections::HashMap<String, String>) -> SongsView {
+    prefs.get(SONGS_VIEW_KEY).and_then(|n| SongsView::of_name(n)).unwrap_or(SongsView::Albums)
+}
+
+/// The view a page of songs grouped as `groups` shows, `saved` ([`songs_view_saved`]) where it offers that.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn songs_view_shown(saved: SongsView, groups: &crate::pages::SongGroups) -> SongsView {
+    if songs_views(groups).contains(&saved) { saved } else { SongsView::Songs }
+}
+
+/// The list setting that remembers the view a page of songs was left in.
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn songs_view_kept(view: SongsView) -> ListPref {
+    ListPref { key: SONGS_VIEW_KEY.into(), value: view.name().into() }
 }
 
 /// The album grid's order as it was left (A–Z the first time), kept by [`AlbumSort::name`]. A plain A–Z
@@ -1650,6 +1700,24 @@ mod tests {
         assert!(!filter_value_matches("Ambient", "jazz"));
         assert!(filter_value_matches("Białas", "bialas"));
         assert_eq!(matching_choices(vec!["Automatic".into(), "Türkiye".into()], "turk"), [1]);
+    }
+
+    #[test]
+    fn a_page_of_songs_opens_on_albums_until_left_on_songs() {
+        use crate::pages::SongGroups;
+        use std::collections::HashMap;
+        let grouped = SongGroups { albums: vec![nori_model::Album::default()], ..SongGroups::default() };
+        let loose = SongGroups { loose: 3, ..SongGroups::default() };
+        assert_eq!(songs_views(&grouped), [SongsView::Albums, SongsView::Songs]);
+        assert_eq!(songs_views(&loose), [], "no album: the songs alone, no choice");
+        assert_eq!(songs_view_saved(HashMap::new()), SongsView::Albums, "albums the first time");
+        let kept = songs_view_kept(SongsView::Songs);
+        assert_eq!((kept.key.as_str(), kept.value.as_str()), ("songs.view", "songs"));
+        let left = songs_view_saved(HashMap::from([(kept.key, kept.value)]));
+        assert_eq!(left, SongsView::Songs);
+        assert_eq!(songs_view_shown(left, &grouped), SongsView::Songs);
+        assert_eq!(songs_view_shown(SongsView::Albums, &loose), SongsView::Songs, "a page with no albums shows its songs");
+        assert_eq!(songs_view_saved(HashMap::from([("songs.view".into(), "bogus".into())])), SongsView::Albums);
     }
 
     #[test]

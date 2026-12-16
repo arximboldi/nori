@@ -6,11 +6,12 @@ use nori_core::browse::{home_row_more, home_row_page, home_shelves, shelf_albums
 pub use nori_core::home::ShelfItems;
 use nori_core::home::{home_woven, shelf_items, shelf_read, HomePlace};
 use nori_core::cache_policy::{Page, Read};
-use nori_core::browse::{Decade, GenreTile, HistoryAfter, HistoryPage, ServerHistory, StatsPage, StatsPeriod, StatsSource};
+use nori_core::browse::{Decade, GenreTile, GroupedSongs, HistoryAfter, HistoryPage, ServerHistory, StatsPage, StatsPeriod, StatsSource};
 use nori_core::library::{DownloadedLibrary, QueueOffer};
 use nori_core::transfers::DownloadSections;
 use nori_core::mixes::board::{MixLookup, MixSheet, MixTile};
 use nori_core::settings::HomeRow;
+use nori_core::pages::SongGroups;
 use nori_core::sketch::Reading;
 use nori_core::transport::{block_on, NetError};
 use nori_core::{Album, AlbumDetail, Artist, ArtistDetail, CoreError, Directory, FeedShelf, Playlist, PlaylistDetail, Song, Starred};
@@ -125,13 +126,13 @@ pub enum PageGot {
     Songs { songs: Vec<Song>, exhausted: bool },
     LibraryFacets(LibraryFacets),
     Genres(Vec<GenreTile>),
-    /// A genre's songs and a cover of them.
-    Genre { songs: Vec<Song>, cover: Option<String> },
+    /// A genre's songs, a cover of them, and how its Albums view shows them.
+    Genre { songs: Vec<Song>, cover: Option<String>, groups: SongGroups },
     /// The biggest genres (`search_genres_shown` of them) and the decades.
     Browse { genres: Vec<GenreTile>, decades: Vec<Decade> },
     Decades(Vec<Decade>),
-    /// A decade's songs.
-    Decade(Vec<Song>),
+    /// A decade's songs, and how its Albums view shows them.
+    Decade { songs: Vec<Song>, groups: SongGroups },
     /// Top-level music folders.
     Folders(Vec<Artist>),
     /// One folder's subfolders and songs.
@@ -342,8 +343,8 @@ impl Handle {
             }),
             PageAsk::LibraryFacets { albums } => each(self.core.library_facets(albums).map(PageGot::LibraryFacets).map_err(PageFailed::Stored)),
             PageAsk::Genres => pages(Read::GenreList, &|p| if let Page::Genres { v } = p { Some(PageGot::Genres(self.core.genres_listed(v))) } else { None }),
-            PageAsk::Genre(name) => each(match block_on(self.client.genre_songs(name.clone())) {
-                Ok(songs) => Ok(PageGot::Genre { songs, cover: self.core.genre_cover(name).ok().flatten() }),
+            PageAsk::Genre(name) => each(match block_on(self.client.genre_grouped(name.clone())) {
+                Ok(GroupedSongs { songs, groups }) => Ok(PageGot::Genre { songs, cover: self.core.genre_cover(name).ok().flatten(), groups }),
                 Err(e) => Err(PageFailed::Net(e)),
             }),
             PageAsk::Browse => each(
@@ -353,7 +354,7 @@ impl Handle {
                     .map_err(PageFailed::Stored),
             ),
             PageAsk::Decades => each(self.core.browse_decades().map(PageGot::Decades).map_err(PageFailed::Stored)),
-            PageAsk::Decade(start) => each(self.core.decade_songs(start).map(PageGot::Decade).map_err(PageFailed::Stored)),
+            PageAsk::Decade(start) => each(self.core.decade_songs(start).map(|songs| PageGot::Decade { groups: self.core.song_groups(&songs), songs }).map_err(PageFailed::Stored)),
             PageAsk::Folders => pages(Read::FolderIndex, &|p| if let Page::Artists { v } = p { Some(PageGot::Folders(v)) } else { None }),
             PageAsk::Folder(id, source) => pages_in(source, Read::FolderById { id }, &|p| if let Page::DirectoryPage { v } = p { Some(PageGot::Folder(Box::new(v))) } else { None }),
             PageAsk::History(after) => each(self.core.history_page(after).map(PageGot::History).map_err(PageFailed::Stored)),

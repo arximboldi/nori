@@ -8,6 +8,7 @@ use rusqlite::params;
 use std::sync::Arc;
 
 pub use nori_library::browse::*;
+use nori_library::pages::{song_groups, SongArtist, SongGroups};
 
 /// The server read page `offset` of a home album shelf is ([`home_shelves`], [`home_row_page`]): the
 /// favourites' first page is the starred albums with this session's marks laid over them, every other page
@@ -299,6 +300,70 @@ impl Core {
         })?;
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
+
+    /// The decade from `start`'s songs by album and by artist ([`Core::song_groups`]), for its Albums view:
+    /// the songs stay here, a client that lists them reads a page of them at a time.
+    pub fn decade_groups(&self, start: u32) -> Result<SongGroups> {
+        Ok(self.song_groups(&self.decade_songs(start)?))
+    }
+}
+
+/// A genre's songs, and how its Albums view shows them.
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct GroupedSongs {
+    pub songs: Vec<crate::Song>,
+    pub groups: SongGroups,
+}
+
+impl Core {
+    /// `songs` by album and by artist (`pages::song_groups`), each album and artist the index keeps as it
+    /// keeps it. An album's card opens its page, whose head shows what the card knew until its songs come:
+    /// the songs of this page alone are not the album's count. An album the index lacks keeps what its
+    /// songs say of it but its count and length, unknown (0).
+    pub fn song_groups(&self, songs: &[crate::Song]) -> SongGroups {
+        let mut groups = song_groups(songs);
+        let found = self.indexed_albums_of(&groups.albums).and_then(|albums| Ok((albums, self.indexed_artists_of(&groups.artists)?)));
+        let (mut albums, mut artists) = found.unwrap_or_else(|e| {
+            crate::alog::info(&format!("browse: songs grouped as they tell of their albums, the index unread: {e}"));
+            Default::default()
+        });
+        for album in &mut groups.albums {
+            *album = albums.remove(&album.key()).unwrap_or_else(|| crate::Album { song_count: 0, duration: 0, ..std::mem::take(album) });
+        }
+        for a in &mut groups.artists {
+            if let Some(kept) = artists.remove(&a.artist.key()) {
+                a.artist = kept;
+            }
+        }
+        groups
+    }
+
+    /// Those of `albums` the index keeps, as it keeps them, by key.
+    fn indexed_albums_of(&self, albums: &[crate::Album]) -> Result<std::collections::HashMap<crate::ItemKey, crate::Album>> {
+        let sql = format!("SELECT {} FROM items i WHERE {} AND i.kind={} AND i.id IN (SELECT value FROM json_each(?1))", db::items::ALBUM, self.indexed_album_rows(), db::ItemKind::Album as i64);
+        self.indexed_by_id(&sql, albums.iter().map(|a| a.id.as_str()), |r| db::items::album(r, 0))
+    }
+
+    /// Those of `artists` the index keeps, as it keeps them, by key.
+    fn indexed_artists_of(&self, artists: &[SongArtist]) -> Result<std::collections::HashMap<crate::ItemKey, crate::Artist>> {
+        let sql = format!("SELECT {} FROM items i WHERE {} AND i.kind={} AND i.id IN (SELECT value FROM json_each(?1))", db::items::ARTIST, self.indexed_album_rows(), db::ItemKind::Artist as i64);
+        self.indexed_by_id(&sql, artists.iter().map(|a| a.artist.id.as_str()), |r| db::items::artist(r, 0))
+    }
+
+    /// The items `sql` finds of `ids` (its `?1`, one JSON list: one read however many), by key. Rows of
+    /// sources outside the page's share an id now and then; the key tells them apart.
+    fn indexed_by_id<'a, T: Keyed>(&self, sql: &str, ids: impl Iterator<Item = &'a str>, item: impl Fn(&rusqlite::Row) -> rusqlite::Result<T>) -> Result<std::collections::HashMap<crate::ItemKey, T>> {
+        let ids: std::collections::BTreeSet<&str> = ids.collect();
+        if ids.is_empty() || !self.rules().indexed && !self.is_group() {
+            return Ok(Default::default());
+        }
+        let ids = serde_json::to_string(&ids).expect("a list of names");
+        let c = self.db.lock();
+        let mut st = c.prepare_cached(sql)?;
+        let items = db::decoded(st.query_map([ids], item)?, "grouped songs")?;
+        Ok(items.into_iter().map(|i| (i.key(), i)).collect())
+    }
 }
 
 impl Client {
@@ -397,6 +462,13 @@ impl Client {
             Some(e) if lists.is_empty() => Err(e),
             _ => Ok(merged(lists)),
         }
+    }
+
+    /// `genre`'s songs ([`Client::genre_songs`]) and how its Albums view shows them ([`Core::song_groups`]).
+    pub async fn genre_grouped(&self, genre: String) -> NetResult<GroupedSongs> {
+        let songs = self.genre_songs(genre).await?;
+        let groups = self.core.song_groups(&songs);
+        Ok(GroupedSongs { songs, groups })
     }
 }
 
@@ -1079,6 +1151,26 @@ pub(crate) mod tests {
         assert_eq!(core.genre_cover("JAZZ".into()).unwrap().as_deref(), Some("jazz-cover"), "a genre's page has its tile's cover");
         assert_eq!(core.genre_cover("Rock".into()).unwrap(), tiles[0].cover_art);
         assert_eq!(core.genre_cover("Polka".into()).unwrap(), None);
+    }
+
+    /// A genre's Albums view shows each album and artist the index keeps as it keeps it: an album's card
+    /// opens its page with the album's count, not the genre's few songs of it. One the index lacks keeps
+    /// what its songs say, its count unknown.
+    #[test]
+    fn grouped_songs_are_the_indexed_albums_and_artists() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let mut songs = vec![song("s1", "So What", "Miles", "Kind", "Jazz", 1959), song("s2", "Blue", "Miles", "Kind", "Jazz", 1959), song("s3", "Alone", "Miles", "Lost", "Jazz", 1959)];
+        songs.push(song("s4", "Elsewhere", "Miles", "Kind", "Rock", 1959));
+        let kind = crate::Album { id: "al-kind".into(), name: "Kind of Blue".into(), artist: "Miles Davis".into(), song_count: 5, duration: 2700, is_compilation: false, ..Default::default() };
+        let miles = crate::Artist { id: "ar-miles".into(), name: "Miles Davis".into(), cover_art: Some("ar-miles-cover".into()), ..Default::default() };
+        db::index(&mut core.db.lock(), &[miles], &[kind], &songs).unwrap();
+        let groups = core.song_groups(&core.genre_songs_indexed("Jazz".into()).unwrap());
+        let albums: Vec<(&str, &str, u32, u32)> = groups.albums.iter().map(|a| (a.id.as_str(), a.name.as_str(), a.song_count, a.duration)).collect();
+        assert_eq!(albums, [("al-kind", "Kind of Blue", 5, 2700), ("al-lost", "Lost", 0, 0)], "the index's album; one it lacks, its count unknown");
+        let artists: Vec<(&str, Option<&str>, u32)> = groups.artists.iter().map(|a| (a.artist.name.as_str(), a.artist.cover_art.as_deref(), a.songs)).collect();
+        assert_eq!(artists, [("Miles Davis", Some("ar-miles-cover"), 3)], "the index's artist, with the genre's songs of theirs");
+        assert_eq!(core.decade_groups(1950).unwrap().albums.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["al-kind", "al-lost"], "a decade's");
+        assert_eq!(core.song_groups(&[]), Default::default());
     }
 
     #[test]

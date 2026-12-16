@@ -113,79 +113,15 @@ pub fn downloaded_playlist(mut playlist: Playlist, songs: Vec<Song>) -> Option<c
 }
 
 fn group_download_artists(songs: &[Song]) -> Vec<Artist> {
-    let mut out: Vec<(Artist, std::collections::HashSet<String>)> = Vec::new();
-    let mut seen: std::collections::HashMap<(Option<String>, bool, String), usize> = std::collections::HashMap::new();
-    for song in songs {
-        let id = song.artist_id.as_deref().filter(|s| !s.is_empty());
-        let name = song.artist.trim();
-        if id.is_none() && name.is_empty() {
-            continue;
-        }
-        let key = match id {
-            Some(id) => (song.source.clone(), true, id.to_string()),
-            None => (song.source.clone(), false, name.to_lowercase()),
-        };
-        let at = *seen.entry(key).or_insert_with(|| {
-            out.push((
-                Artist {
-                    id: id.unwrap_or_default().to_string(),
-                    name: if name.is_empty() { id.unwrap_or_default().to_string() } else { song.artist.clone() },
-                    cover_art: song.cover_art.clone(),
-                    source: song.source.clone(),
-                    ..Default::default()
-                },
-                std::collections::HashSet::new(),
-            ));
-            out.len() - 1
-        });
-        let (artist, albums) = &mut out[at];
-        if artist.cover_art.is_none() {
-            artist.cover_art = song.cover_art.clone();
-        }
-        if let Some(album_id) = song.album_id.as_deref().filter(|s| !s.is_empty()) {
-            albums.insert(album_id.to_string());
-        }
-    }
-    out.into_iter()
-        .map(|(mut a, albums)| {
-            a.album_count = (!albums.is_empty()).then_some(albums.len() as u32);
-            a
-        })
-        .collect()
+    crate::pages::artist_groups(songs).into_iter().map(|g| g.artist).collect()
 }
 
 fn group_downloads(songs: Vec<Song>) -> (Vec<DownloadedAlbum>, Vec<Song>) {
-    let mut groups: Vec<DownloadedAlbum> = Vec::new();
-    let mut loose = Vec::new();
-    // By the album's key: two sources may number different albums alike.
-    let mut albums = std::collections::HashMap::<ItemKey, usize>::new();
-    for song in songs {
-        let Some(id) = song.album_id.as_ref().filter(|id| !id.is_empty()) else {
-            loose.push(song);
-            continue;
-        };
-        let key = ItemKey { source: song.source.clone(), id: id.clone() };
-        let at = *albums.entry(key).or_insert_with(|| {
-            groups.push(DownloadedAlbum {
-                album: Album {
-                    id: id.clone(), source: song.source.clone(), name: song.album.clone(), artist: song.artist.clone(),
-                    artist_id: song.artist_id.clone(), cover_art: song.cover_art.clone(), year: song.year,
-                    subtitle: nori_model::lines::album_subtitle(&song.artist, song.year),
-                    ..Default::default()
-                },
-                songs: Vec::new(),
-            });
-            groups.len() - 1
-        });
-        let group = &mut groups[at];
-        group.album.song_count += 1;
-        group.album.duration = group.album.duration.saturating_add(song.duration);
-        if group.album.cover_art.is_none() {
-            group.album.cover_art = song.cover_art.clone();
-        }
-        group.songs.push(song);
-    }
-    (groups, loose)
+    let (groups, loose) = crate::pages::album_groups(&songs);
+    let mut songs: Vec<Option<Song>> = songs.into_iter().map(Some).collect();
+    let mut take = |at: usize| songs[at].take().expect("each song is in one group");
+    let albums = groups.into_iter().map(|g| DownloadedAlbum { songs: g.songs.into_iter().map(&mut take).collect(), album: g.album }).collect();
+    (albums, loose.into_iter().map(take).collect())
 }
 
 /// How many random songs stand in for a mix the index could not draw.

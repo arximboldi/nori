@@ -4094,7 +4094,7 @@ impl App {
                 ui.set_decades(decade_lines(&decades));
             }
             Data::Page(PageGot::Decades(v)) if shown => ui.set_decades(decade_lines(&v)),
-            Data::Page(PageGot::Decade(songs)) if shown => {
+            Data::Page(PageGot::Decade { songs, .. }) if shown => {
                 let Req::Page(PageAsk::Decade(start)) = req else { return };
                 ui.set_page_title(words::decade(start).into());
                 ui.set_page_caption(if songs.is_empty() { String::new() } else { words::songs_caption(songs.len(), songs.iter().map(|s| s.duration as u64).sum()) }.into());
@@ -4145,7 +4145,7 @@ impl App {
                 self.show_downloads();
             }
             Data::DownloadProgress(s, failures) if ui.get_view() == View::Downloads => self.download_keys = download_sections_shown(&ui, &s, &failures),
-            Data::Page(PageGot::Genre { songs, cover }) if shown => {
+            Data::Page(PageGot::Genre { songs, cover, .. }) if shown => {
                 let Req::Page(PageAsk::Genre(name)) = req else { return };
                 ui.set_page_title(name.as_str().into());
                 ui.set_page_caption(if songs.is_empty() { String::new() } else { words::songs_caption(songs.len(), songs.iter().map(|s| s.duration as u64).sum()) }.into());
@@ -4155,7 +4155,7 @@ impl App {
                 self.show_page_songs();
             }
             Data::Page(PageGot::ArtistAbout(a)) if shown => show_about(&ui, &a),
-            Data::Downloads(..) | Data::DownloadProgress(..) | Data::Page(PageGot::Album(_) | PageGot::Artist(_) | PageGot::ArtistAbout(_) | PageGot::Playlist(_) | PageGot::Mix(_) | PageGot::Genre { .. } | PageGot::Browse { .. } | PageGot::Decades(_) | PageGot::Decade(_) | PageGot::Folder(_) | PageGot::Downloads(_) | PageGot::DownloadProgress(_) | PageGot::Stats { .. }) => {}
+            Data::Downloads(..) | Data::DownloadProgress(..) | Data::Page(PageGot::Album(_) | PageGot::Artist(_) | PageGot::ArtistAbout(_) | PageGot::Playlist(_) | PageGot::Mix(_) | PageGot::Genre { .. } | PageGot::Browse { .. } | PageGot::Decades(_) | PageGot::Decade { .. } | PageGot::Folder(_) | PageGot::Downloads(_) | PageGot::DownloadProgress(_) | PageGot::Stats { .. }) => {}
         }
     }
 

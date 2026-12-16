@@ -683,7 +683,7 @@ fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool, core: 
         PageGot::Mix(m) => Data::Mix(m),
         PageGot::Genres(v) => Data::Genres(v),
         PageGot::Genre { songs, .. } => Data::Genre(songs),
-        PageGot::Decade(songs) => Data::Decade(songs),
+        PageGot::Decade { songs, .. } => Data::Decade(songs),
         PageGot::Folders(v) => Data::Folders(v),
         PageGot::Folder(d) => Data::Folder(d),
         // Asked for by `Req::Browse` alone, which reads the recent searches with them.

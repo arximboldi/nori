@@ -621,10 +621,204 @@ impl Starred {
     }
 }
 
+/// A genre's or a decade's songs as its Albums view shows them ([`crate::browse::SongsView::Albums`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct SongGroups {
+    /// The songs' albums in the order their first songs come, so Play plays them as they stand.
+    pub albums: Vec<Album>,
+    /// The songs' artists that have a page, those with the most of the songs first.
+    pub artists: Vec<SongArtist>,
+    /// How many of the songs are on no album: only the Songs view lists them.
+    pub loose: u32,
+    /// How many songs there are in all.
+    pub songs: u32,
+}
+
+/// An artist of a page's songs, and how many of them are theirs.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
+pub struct SongArtist {
+    pub artist: Artist,
+    pub songs: u32,
+}
+
+/// `songs` by album and by artist, each album and artist as the songs tell of it: its song count and
+/// length are those of these songs only (the core's `Core::song_groups` puts the index's in their place).
+pub fn song_groups(songs: &[Song]) -> SongGroups {
+    let (albums, loose) = album_groups(songs);
+    // A provider's album or artist shows as one (a cloud for a cover), as its songs do.
+    let albums = albums.into_iter().map(|g| Album { is_external: songs[g.songs[0]].is_external, ..g.album }).collect();
+    let mut artists: Vec<SongArtist> = artist_groups(songs)
+        .into_iter()
+        .filter(|g| !g.artist.id.is_empty())
+        .map(|g| SongArtist { artist: Artist { is_external: g.first.is_external, ..g.artist }, songs: g.songs })
+        .collect();
+    // Stable: among artists with as many songs, the first to come stays first.
+    artists.sort_by_key(|a| std::cmp::Reverse(a.songs));
+    SongGroups { albums, artists, loose: loose.len() as u32, songs: songs.len() as u32 }
+}
+
+/// A page's artists A–Z, for the list that shows them all (the shelf has the most songs first).
+#[cfg_attr(feature = "ffi", uniffi::export)]
+pub fn song_artists_by_name(mut artists: Vec<SongArtist>) -> Vec<SongArtist> {
+    artists.sort_by(|a, b| nori_db::natural_cmp(&a.artist.name, &b.artist.name));
+    artists
+}
+
+/// An album of a list of songs, and where its songs are in the list.
+pub(crate) struct AlbumGroup {
+    pub album: Album,
+    pub songs: Vec<usize>,
+}
+
+/// `songs` by album, in the order each album's first song comes, and where the songs on no album are.
+/// An album is told by its key: two sources may number different albums alike. Each album is as its
+/// first song names it, its count and length those of `songs`.
+pub(crate) fn album_groups(songs: &[Song]) -> (Vec<AlbumGroup>, Vec<usize>) {
+    let mut groups: Vec<AlbumGroup> = Vec::new();
+    let mut loose = Vec::new();
+    let mut at_key = std::collections::HashMap::<nori_model::ItemKey, usize>::new();
+    for (at, song) in songs.iter().enumerate() {
+        let Some(id) = song.album_id.as_ref().filter(|id| !id.is_empty()) else {
+            loose.push(at);
+            continue;
+        };
+        let key = nori_model::ItemKey { source: song.source.clone(), id: id.clone() };
+        let group = *at_key.entry(key).or_insert_with(|| {
+            groups.push(AlbumGroup {
+                album: Album {
+                    id: id.clone(),
+                    source: song.source.clone(),
+                    name: song.album.clone(),
+                    artist: song.artist.clone(),
+                    artist_id: song.artist_id.clone(),
+                    cover_art: song.cover_art.clone(),
+                    year: song.year,
+                    subtitle: nori_model::lines::album_subtitle(&song.artist, song.year),
+                    ..Default::default()
+                },
+                songs: Vec::new(),
+            });
+            groups.len() - 1
+        });
+        let group = &mut groups[group];
+        group.album.song_count += 1;
+        group.album.duration = group.album.duration.saturating_add(song.duration);
+        if group.album.cover_art.is_none() {
+            group.album.cover_art = song.cover_art.clone();
+        }
+        group.songs.push(at);
+    }
+    (groups, loose)
+}
+
+/// An artist of a list of songs: how many songs are theirs and on how many albums.
+pub(crate) struct ArtistGroup<'a> {
+    pub artist: Artist,
+    pub songs: u32,
+    /// The first of their songs.
+    pub first: &'a Song,
+}
+
+/// `songs`' artists, in the order each one's first song comes: told by id where a song has one (by
+/// name in its source where not), named as their first song names them, with that song's cover until
+/// one of theirs has its own. An artist without an id has none, the id being who they are elsewhere.
+pub(crate) fn artist_groups(songs: &[Song]) -> Vec<ArtistGroup<'_>> {
+    let mut out: Vec<(ArtistGroup<'_>, std::collections::HashSet<&str>)> = Vec::new();
+    let mut seen: std::collections::HashMap<(Option<String>, bool, String), usize> = std::collections::HashMap::new();
+    for song in songs {
+        let id = song.artist_id.as_deref().filter(|s| !s.is_empty());
+        let name = song.artist.trim();
+        if id.is_none() && name.is_empty() {
+            continue;
+        }
+        let key = match id {
+            Some(id) => (song.source.clone(), true, id.to_string()),
+            None => (song.source.clone(), false, name.to_lowercase()),
+        };
+        let at = *seen.entry(key).or_insert_with(|| {
+            let artist = Artist {
+                id: id.unwrap_or_default().to_string(),
+                name: if name.is_empty() { id.unwrap_or_default().to_string() } else { song.artist.clone() },
+                cover_art: song.cover_art.clone(),
+                source: song.source.clone(),
+                ..Default::default()
+            };
+            out.push((ArtistGroup { artist, songs: 0, first: song }, std::collections::HashSet::new()));
+            out.len() - 1
+        });
+        let (group, albums) = &mut out[at];
+        group.songs += 1;
+        if group.artist.cover_art.is_none() {
+            group.artist.cover_art = song.cover_art.clone();
+        }
+        if let Some(album_id) = song.album_id.as_deref().filter(|s| !s.is_empty()) {
+            albums.insert(album_id);
+        }
+    }
+    out.into_iter()
+        .map(|(mut g, albums)| {
+            g.artist.album_count = (!albums.is_empty()).then_some(albums.len() as u32);
+            g
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use nori_model::model::{DiscTitle, Song};
+
+    /// A genre's songs come by artist, album and track; its Albums view shows them in that order.
+    fn genre_songs() -> Vec<Song> {
+        let s = |id: &str, artist: Option<&str>, name: &str, album: Option<&str>, title: &str| Song {
+            id: id.into(),
+            artist_id: artist.map(Into::into),
+            artist: name.into(),
+            album_id: album.map(Into::into),
+            album: title.into(),
+            cover_art: Some(format!("cv-{id}")),
+            duration: 100,
+            year: 1959,
+            ..Default::default()
+        };
+        vec![
+            s("1", Some("ar-blakey"), "Art Blakey", Some("al-moanin"), "Moanin'"),
+            s("2", Some("ar-coltrane"), "John Coltrane", Some("al-giant"), "Giant Steps"),
+            s("3", Some("ar-coltrane"), "John Coltrane", Some("al-giant"), "Giant Steps"),
+            s("4", None, "Somebody", None, ""),
+            s("5", Some("ar-davis"), "Miles Davis", Some("al-kind"), "Kind of Blue"),
+            s("6", Some("ar-coltrane"), "John Coltrane", Some("al-kind"), "Kind of Blue"),
+            Song { source: Some("other".into()), ..s("7", Some("ar-davis"), "Miles Davis", Some("al-kind"), "Kind of Blue") },
+        ]
+    }
+
+    #[test]
+    fn a_pages_songs_group_by_album_in_their_order_and_by_artist_with_the_most_first() {
+        let groups = song_groups(&genre_songs());
+        let albums: Vec<(&str, Option<&str>, u32, u32)> = groups.albums.iter().map(|a| (a.id.as_str(), a.source.as_deref(), a.song_count, a.duration)).collect();
+        assert_eq!(albums, [("al-moanin", None, 1, 100), ("al-giant", None, 2, 200), ("al-kind", None, 2, 200), ("al-kind", Some("other"), 1, 100)], "another source's album of the same id is another");
+        assert_eq!((groups.albums[2].artist.as_str(), groups.albums[2].cover_art.as_deref()), ("Miles Davis", Some("cv-5")), "as its first song names it");
+        assert_eq!((groups.loose, groups.songs), (1, 7), "the song on no album, of all");
+        let artists: Vec<(&str, Option<&str>, u32)> = groups.artists.iter().map(|a| (a.artist.name.as_str(), a.artist.source.as_deref(), a.songs)).collect();
+        assert_eq!(
+            artists,
+            [("John Coltrane", None, 3), ("Art Blakey", None, 1), ("Miles Davis", None, 1), ("Miles Davis", Some("other"), 1)],
+            "the most songs first, then as they came; none without a page to open",
+        );
+        assert_eq!(groups.artists[0].artist.album_count, Some(2));
+        let named: Vec<String> = song_artists_by_name(groups.artists.clone()).into_iter().map(|a| a.artist.id).collect();
+        assert_eq!(named, ["ar-blakey", "ar-coltrane", "ar-davis", "ar-davis"]);
+    }
+
+    #[test]
+    fn a_providers_album_and_artist_show_as_its_songs_do() {
+        let song = Song { id: "ext-deezer-song-1".into(), album_id: Some("ext-deezer-album-1".into()), artist_id: Some("ext-deezer-artist-1".into()), artist: "A".into(), is_external: true, ..Default::default() };
+        let groups = song_groups(&[song]);
+        assert!(groups.albums[0].is_external && groups.artists[0].artist.is_external);
+        assert_eq!(song_groups(&[]), SongGroups::default());
+    }
 
     #[test]
     fn folder_order_keeps_track_positions_within_groups() {
