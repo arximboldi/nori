@@ -1306,6 +1306,22 @@ impl Nori {
         Ok(json!({ "name": sort.name(), "reversed": reversed, "way": way, "all": all }).to_string())
     }
 
+    /// The view genre and decade pages were left in (`browse::songs_view_saved`: `albums` the first time, or
+    /// `songs`); with `pick`, that view, kept for the next time (`browse::songs_view_kept`). A page shows it
+    /// where its read offers it (`views`), as `browse::songs_view_shown`, else its songs.
+    pub fn songs_view(&self, pick: Option<String>) -> Result<String, JsValue> {
+        use nori_core::browse::{songs_view_kept, songs_view_saved, SongsView};
+        let mut prefs = self.app.settings.current().unwrap_or_default();
+        if let Some(name) = pick {
+            let view = SongsView::of_name(&name).ok_or_else(|| error(format!("no songs view {name}")))?;
+            let kept = songs_view_kept(view);
+            prefs.list_prefs.insert(kept.key, kept.value);
+            self.app.settings.put(prefs);
+            return Ok(view.name().into());
+        }
+        Ok(songs_view_saved(prefs.list_prefs).name().into())
+    }
+
     /// Whether a filter's value picker of `labels` offers a search (`browse::filter_search_offered`), and the
     /// values `query` keeps, by position (`browse::filter_value_matches`): `{ offered, kept }`.
     pub fn filter_values(&self, labels: Vec<String>, query: String) -> String {
@@ -1861,6 +1877,7 @@ fn reading(page: &str) -> Result<nori_core::sketch::Reading, JsValue> {
         "Artist" => Reading::Artist,
         "Playlist" => Reading::Playlist,
         "Mix" => Reading::Mix,
+        "Grouped" => Reading::Grouped,
         "Search" => Reading::Search,
         _ => return Err(error(format!("no page {page}"))),
     })

@@ -100,10 +100,11 @@
     switch (route.top) {
       case "albums":
         return { sort: a };
+      // `genre/<name>/artists`: every artist of its songs.
       case "genre":
-        return { name: a };
+        return { name: a, artists: route.sub === "artists" };
       case "decade":
-        return { start: Number(a) };
+        return { start: Number(a), artists: route.sub === "artists" };
       case "album":
       case "artist":
       case "folder":

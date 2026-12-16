@@ -159,6 +159,8 @@ export const W = localized({
   artists: "Artists",
   albums: "Albums",
   songs: "Songs",
+  /** A genre's or a decade's Albums view: the row that shows its songs on no album. */
+  songsWithoutAlbum: "Songs without an album",
   favorites: "Favorites",
   playlists: "Playlists",
   myPlaylists: "My playlists",

@@ -379,6 +379,47 @@ if (!only || only.includes("lists")) {
   expect(!(await facts()).pageError, "History reads");
 }
 
+if (!only || only.includes("grouped")) {
+  // A genre's page by album, as Android's (every fixture is of genre Test): its views as pills, Albums
+  // first; the artists' shelf, the most songs first, over the albums' grid; the shelf's title opens every
+  // artist A–Z with how many songs each, and Back comes to the page; the songs pill lists the songs, and the
+  // choice is kept for a decade's page too.
+  await ask("songs_view", "albums");
+  await hash("#/genre/Test", "genre");
+  await page.waitForSelector(".views .chip", { timeout: 10000 });
+  const pills = await page.$$eval(".views .chip", (c) => c.map((x) => ({ text: x.textContent, on: x.classList.contains("on"), view: x.dataset.view })));
+  const shelf = await page.$$eval(".artists .card", (c) => c.map((x) => ({ name: x.querySelector(".title").textContent, sub: x.querySelector(".sub")?.textContent ?? "" })));
+  const grid = await page.$$eval(".albums .card", (c) => c.length);
+  const songs = Number(pills[1]?.text.match(/\d+/)?.[0] ?? 0);
+  await page.evaluate(() => (window.nori.page = undefined));
+  await page.click(".artists .section-title");
+  await page.waitForFunction(() => location.hash.endsWith("/artists") && window.nori.page === "genre", { timeout: 30000 });
+  await page.waitForSelector(".rows .row", { timeout: 10000 });
+  const listed = await page.$$eval(".rows .row", (r) => r.map((x) => ({ name: x.querySelector(".clip").textContent, sub: x.querySelector(".sub").textContent })));
+  await page.evaluate(() => history.back());
+  await page.waitForSelector(".views .chip", { timeout: 30000 });
+  const back = await page.evaluate(() => location.hash);
+  await page.click('.views .chip[data-view="songs"]');
+  await page.waitForSelector(".songs li", { timeout: 10000 });
+  const rows = await page.$$eval(".songs li", (l) => l.length);
+  const kept = await ask("songs_view");
+  const decade = (await read({ kind: "decades" })).decades[0]?.start;
+  await hash(`#/decade/${decade}`, "decade");
+  await page.waitForSelector(".views .chip", { timeout: 10000 });
+  const decadeShown = await page.$eval(".views .chip.on", (c) => c.dataset.view);
+  await page.click('.views .chip[data-view="albums"]');
+  await page.waitForSelector(".albums .card", { timeout: 10000 });
+  const counts = (v) => v.map((a) => Number(a.sub.match(/\d+/)?.[0] ?? 0));
+  const byName = (v) => v.every((x, i) => i === 0 || v[i - 1].localeCompare(x, undefined, { sensitivity: "base", numeric: true }) <= 0);
+  report.grouped = { pills, shelf: shelf.length, grid, listed: listed.length, rows, kept, decade, decadeShown };
+  expect(pills.length === 2 && pills[0].view === "albums" && pills[0].on && !pills[1].on && /^\d+ albums?$/.test(pills[0].text) && /^\d+ songs?$/.test(pills[1].text), "a genre's views as two pills, Albums shown first");
+  expect(grid > 1 && pills[0].text.startsWith(`${grid} `), "the genre's albums as the grid the pill counts");
+  expect(shelf.length > 1 && counts(shelf).every((n, i, v) => n > 0 && (i === 0 || v[i - 1] >= n)), "its artists' shelf, the most songs first, each with how many");
+  expect(listed.length === shelf.length && byName(listed.map((a) => a.name)) && listed.every((a) => /^\d+ songs?$/.test(a.sub)), "the shelf's title lists every artist A–Z, with how many songs");
+  expect(back === "#/genre/Test" && rows === songs && kept === "songs", "Back to the page, its songs pill lists them all, kept");
+  expect(decadeShown === "songs", "a decade's page opens in the view left on a genre's");
+}
+
 if (!only || only.includes("profile")) {
   // The saved profiles as Android lists them, each entry clicked: a profile's icon picked from its mark (the
   // picker draws every icon, the one shown checked), a profile added, opened from its row, renamed, edited

@@ -68,11 +68,12 @@ pub enum Ask {
         #[serde(default)]
         reversed: bool,
     },
+    /// A genre's songs and how its Albums view shows them ([`grouped`]).
     Genre { name: String },
     /// What an empty search offers to browse: the biggest genres and the decades, from the offline index.
     Browse,
     Decades,
-    /// A decade's songs, by its first year.
+    /// A decade's songs, by its first year, and how its Albums view shows them ([`grouped`]).
     Decade { start: u32 },
     /// The top-level music folders.
     Folders,
@@ -380,8 +381,8 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             return Ok(out);
         }
         Ask::Genre { name } => {
-            let v = client.genre_songs(name).await.map_err(net_error)?;
-            return Ok(page(client, Page::Songs { v }));
+            let v = client.genre_grouped(name).await.map_err(net_error)?;
+            return Ok(grouped(core, &v.songs, &v.groups));
         }
         Ask::Songs { sort, reversed, favorites, filter, offset } => {
             let p = client.songs_listed_filtered(sort, reversed, favorites, filter, offset).await.map_err(net_error)?;
@@ -402,7 +403,7 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
         Ask::Decades => return Ok(json!({ "decades": decades(core)? })),
         Ask::Decade { start } => {
             let v = core.decade_songs(start).map_err(|e| net_error(e.into()))?;
-            return Ok(page(client, Page::Songs { v }));
+            return Ok(grouped(core, &v, &core.song_groups(&v)));
         }
         Ask::Folders => {
             let mut last = None;
@@ -595,6 +596,25 @@ pub(crate) fn playlist(client: &Client, p: &nori_core::Playlist) -> Value {
         m.insert("remote".into(), Value::Bool(nori_core::is_provider_id(&p.id)));
     }
     v
+}
+
+/// A genre's or a decade's `v` and how its Albums view shows them (`groups`, `Core::song_groups`): the views
+/// it offers by name (`browse::songs_views`; none, the songs alone), the albums as cards, the artists as
+/// `{ artist, songs }`, those with the most songs first, with `byName` their places A–Z
+/// (`pages::song_artists_by_name`), how many songs are on no album (`loose`) and in all (`songCount`).
+fn grouped(core: &Core, v: &[Song], groups: &nori_core::pages::SongGroups) -> Value {
+    use nori_core::Keyed;
+    let at: std::collections::HashMap<_, usize> = groups.artists.iter().enumerate().map(|(i, a)| (a.artist.key(), i)).collect();
+    let by_name: Vec<usize> = nori_core::pages::song_artists_by_name(groups.artists.clone()).iter().filter_map(|a| at.get(&a.artist.key()).copied()).collect();
+    json!({
+        "songs": songs(core, v),
+        "views": nori_core::browse::songs_views(groups).iter().map(|v| v.name()).collect::<Vec<_>>(),
+        "albums": albums(core, &groups.albums),
+        "artists": groups.artists.iter().map(|a| json!({ "artist": artist(core, &a.artist), "songs": a.songs })).collect::<Value>(),
+        "byName": by_name,
+        "loose": groups.loose,
+        "songCount": groups.songs,
+    })
 }
 
 /// How many of `v` show until Show all is pressed.

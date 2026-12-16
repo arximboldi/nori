@@ -14,7 +14,7 @@
   import Shelf from "./Shelf.svelte";
   import { come, go, settle } from "./motion";
 
-  let { albums = [], artists = [], playlists = [], row = false, libraryOnly = false, sub, children }: { albums?: Album[]; artists?: Artist[]; playlists?: Playlist[]; row?: boolean; libraryOnly?: boolean; sub?: (a: Album) => string; children?: Snippet } = $props();
+  let { albums = [], artists = [], playlists = [], row = false, libraryOnly = false, sub, artistSub, children }: { albums?: Album[]; artists?: Artist[]; playlists?: Playlist[]; row?: boolean; libraryOnly?: boolean; sub?: (a: Album) => string; /** An artist's line, by its place (how many albums, unless given). */ artistSub?: (a: Artist, at: number) => string; children?: Snippet } = $props();
 </script>
 
 {#if children}
@@ -30,7 +30,7 @@
 {#snippet cells()}
   {#each artists as a, ki (keyAt(artists, ki, (a) => itemKey(a.id, a)))}
     <!-- How many albums: two artists of one name are told apart. -->
-    <div class="cell" inert={libraryOnly && !!a.isExternal} animate:settle in:come out:go><Card href={itemHref("artist", a.id, a)} kind="artist" id={a.id} cover={a.cover} title={a.name} sub={a.albumCount ? W.albumCount(a.albumCount) : ""} round fallback="user" remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("artist", a)} /></div>
+    <div class="cell" inert={libraryOnly && !!a.isExternal} animate:settle in:come out:go><Card href={itemHref("artist", a.id, a)} kind="artist" id={a.id} cover={a.cover} title={a.name} sub={artistSub ? artistSub(a, ki) : a.albumCount ? W.albumCount(a.albumCount) : ""} round fallback="user" remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("artist", a)} /></div>
   {/each}
   {#each albums as a, ki (keyAt(albums, ki, (a) => itemKey(a.id, a)))}
     <div class="cell" inert={libraryOnly && !!a.isExternal} animate:settle in:come out:go><Card href={itemHref("album", a.id, a)} kind="album" id={a.id} cover={a.cover} title={a.name} sub={sub ? sub(a) : (a.subtitle ?? a.artist)} remote={a.isExternal} kept={a} mark={sources.mark(a)} onopen={() => know("album", a)} /></div>
