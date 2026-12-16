@@ -7,7 +7,6 @@
 
 pub mod browse;
 pub mod car;
-pub mod grouped;
 pub mod history;
 pub mod imported;
 pub mod library;

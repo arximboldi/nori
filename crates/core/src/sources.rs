@@ -2122,11 +2122,6 @@ pub(crate) mod tests {
             assert_eq!(ids(&songs), theirs, "{what}");
         }
         // A genre each member has its own songs of, more than a page: whole, every member's.
-        // Its Albums view: the album of the songs shown, the member's.
-        let grouped = block(g.genre_grouped("Fakery".into())).unwrap();
-        assert_eq!(ids(&grouped.songs), theirs, "the genre page's songs");
-        let albums: Vec<(&str, Option<&str>)> = grouped.groups.albums.iter().map(|a| (a.id.as_str(), a.source.as_deref())).collect();
-        assert_eq!(albums, [("f-al", Some("a"))], "the genre page's albums");
         let spoken = crate::car::VoiceAsk { query: "wide".into(), focus: crate::car::VoiceFocus::Genre, genre: Some("Wide".into()), ..Default::default() };
         let each = |songs: &[crate::Song]| ["a", "b"].map(|m| songs.iter().filter(|s| s.source.as_deref() == Some(m)).count());
         let wide = crate::providers::fake::WIDE;

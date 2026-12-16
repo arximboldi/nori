@@ -19,7 +19,7 @@ pub enum Reading {
     Playlist,
     /// A mix, a smart playlist, a genre's or a decade's songs: a list of songs under a head.
     Mix,
-    /// A genre's or a decade's albums: its artists' shelf over its albums' grid, under a head.
+    /// A genre's or a decade's albums: a grid under a head.
     Grouped,
     /// A search's first answer.
     Search,
@@ -68,7 +68,7 @@ pub fn sketch(page: Reading, head_known: bool) -> Vec<Sketch> {
         Reading::Album => &[Sketch::Rows { art: Number }],
         Reading::Artist => &[Sketch::Shelf { art: Square }, Sketch::Shelf { art: Square }],
         Reading::Playlist | Reading::Mix => &[Sketch::Rows { art: Square }],
-        Reading::Grouped => &[Sketch::Shelf { art: Round }, Sketch::Grid { art: Square }],
+        Reading::Grouped => &[Sketch::Grid { art: Square }],
     };
     let head = match page {
         Reading::Album | Reading::Playlist | Reading::Mix | Reading::Grouped => head(Square),
