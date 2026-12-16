@@ -40,7 +40,7 @@ use crate::words;
 use nori_core::providers::flow::{AddDo, AddEvent, AddFlow, AddPage, SignInEvent, SignInFlow, SignInShown};
 use nori_core::providers::AfterAdding;
 
-use crate::{AppWindow, ArtistLink, CaptionBar, Card, Credits, Detail, DownloadLine, FilterChip, FilterChoice, FilterRow, FolderCrumb, FolderNode, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
+use crate::{AppWindow, ArtistLink, CaptionBar, Card, Credits, Detail, DownloadLine, FilterChip, FilterChoice, FilterRow, FolderCrumb, FolderNode, IdentityLine, LibraryTabs, LoginKind, LyricPiece, Motion, PageLayout, PageView, Panel, Pick, PlayerBar, PlaylistChoice, Shelf, ShelfShape, SketchArt, SketchKind, SketchPart, SongGo, SongPlace, SongRow, TopBar, View, WorkCard};
 
 /// Cover fetch sizes, px square.
 const SMALL_PX: u32 = 256;
@@ -113,8 +113,6 @@ enum Where {
     Artist { id: String, source: Option<String> },
     Settings(i32),
     Shelf(i32),
-    /// Every artist of the genre's or decade's page asked for so.
-    SongArtists(PageAsk),
 }
 
 impl Where {
@@ -127,7 +125,6 @@ impl Where {
             Where::Artist { .. } => View::Artists,
             Where::Settings(_) => View::Settings,
             Where::Shelf(_) => View::Shelf,
-            Where::SongArtists(_) => View::SongArtists,
         }
     }
 
@@ -1061,9 +1058,9 @@ pub struct App {
     library: Vec<nori_core::browse::LibraryRow>,
     library_sort: LibrarySort,
     library_reversed: bool,
-    /// Which list the open metadata filter dialog edits (`true`: Albums, `false`: Songs), and the facet
-    /// currently being chosen (None: the facet list).
-    filter_for_albums: bool,
+    /// Which list the open metadata filter dialog edits, and the facet currently being chosen (None: the
+    /// facet list).
+    filter_for: FilterFor,
     filter_picking: Option<String>,
     filter_query: String,
     /// The history's pages: where each starts.
@@ -1095,11 +1092,11 @@ pub struct App {
     history: History,
     /// The page shown (`View::Page`), as asked for.
     page_ask: Option<PageAsk>,
-    /// A genre's or a decade's songs by album and by artist as its page last read them, and that page: its
-    /// Albums view, and the artists its shelf opens (`View::SongArtists`), Back to which needs no new read.
-    page_groups: Option<(PageAsk, nori_core::pages::SongGroups)>,
-    /// The page whose artists `View::SongArtists` lists.
-    song_artists_of: Option<PageAsk>,
+    /// A genre's or a decade's page as last read, and which: its views are ordered and narrowed from it
+    /// without reading again.
+    grouped: Option<(PageAsk, Arc<nori_core::grouped::GroupedPage>)>,
+    /// What each of its views (by `SongsView`) is narrowed to: the page's own, not kept.
+    grouped_narrowed: HashMap<nori_core::browse::SongsView, Narrowed>,
     /// The last cards opened, newest last: a page shows what its card knew until it is read.
     known: VecDeque<Card>,
     /// The look worn (or fading in), and the cross-fade to it.
@@ -1768,7 +1765,7 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             library: Default::default(),
             library_sort: LibrarySort::Recent,
             library_reversed: false,
-            filter_for_albums: true,
+            filter_for: FilterFor::Albums,
             filter_picking: None,
             filter_query: String::new(),
             history_pages: Paged::new(None),
@@ -1788,8 +1785,8 @@ pub fn start(ui: &AppWindow, root: Arc<Root>, compositor: Compositor, crashed: O
             page_tint_asked: None,
             history: History::default(),
             page_ask: None,
-            page_groups: None,
-            song_artists_of: None,
+            grouped: None,
+            grouped_narrowed: HashMap::new(),
             known: VecDeque::new(),
             look: None,
             fade: Fade::default(),
@@ -2560,16 +2557,16 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     });
     on!(ui.on_play_chosen_artist, h, |a, shuffle| a.play_chosen_artist(shuffle));
     on!(ui.on_album_sort_chosen, h, |a, at| a.sort_albums(at as usize));
-    on!(ui.on_albums_filter_opened, h, |a| a.open_meta_filter(true));
-    on!(ui.on_albums_filter_removed, h, |a, field| a.remove_meta_filter(true, field.as_str()));
+    on!(ui.on_albums_filter_opened, h, |a| a.open_meta_filter(FilterFor::Albums));
+    on!(ui.on_albums_filter_removed, h, |a, field| a.remove_meta_filter(FilterFor::Albums, field.as_str()));
     on!(ui.on_song_sort_chosen, h, |a, at| a.sort_songs(at as usize));
     on!(ui.on_artist_sort_chosen, h, |a, at| a.sort_artists(at as usize));
     on!(ui.on_playlist_sort_chosen, h, |a, at| a.sort_playlists(at as usize));
     on!(ui.on_genre_sort_chosen, h, |a, at| a.sort_genres(at as usize));
     on!(ui.on_library_sort_chosen, h, |a, at| a.sort_library(at as usize));
     on!(ui.on_pin_card, h, |a, card| a.pin_card(&card));
-    on!(ui.on_songs_filter_opened, h, |a| a.open_meta_filter(false));
-    on!(ui.on_songs_filter_removed, h, |a, field| a.remove_meta_filter(false, field.as_str()));
+    on!(ui.on_songs_filter_opened, h, |a| a.open_meta_filter(FilterFor::Songs));
+    on!(ui.on_songs_filter_removed, h, |a, field| a.remove_meta_filter(FilterFor::Songs, field.as_str()));
     on!(ui.on_meta_filter_field_opened, h, |a, field| a.pick_meta_filter_field(field.as_str()));
     on!(ui.on_meta_filter_back, h, |a| {
         a.filter_picking = None;
@@ -2592,7 +2589,9 @@ fn wire(ui: &AppWindow, h: &AppHandle) {
     on!(ui.on_open_decade, h, |a, start| a.open_page(PageAsk::Decade(start as u32)));
     on!(ui.on_page_view_picked, h, |a, at| a.pick_songs_view(at));
     on!(ui.on_page_loose_opened, h, |a| a.keep_songs_view(nori_core::browse::SongsView::Songs));
-    on!(ui.on_page_artists_opened, h, |a| a.open_song_artists());
+    on!(ui.on_page_sort_chosen, h, |a, at| a.pick_grouped_order(at as usize));
+    on!(ui.on_page_meta_opened, h, |a| a.open_meta_filter(FilterFor::Page));
+    on!(ui.on_page_meta_removed, h, |a, field| a.remove_meta_filter(FilterFor::Page, field.as_str()));
     on!(ui.on_choose_folder, h, |a, id, source| a.go_folder(id.into(), source_of(&source), None));
     on!(ui.on_toggle_folder, h, |a, id, source| a.toggle_folder(id.into(), source_of(&source)));
     on!(ui.on_open_subfolder, h, |a, id, source| a.open_subfolder(id.into(), source_of(&source)));
@@ -3217,7 +3216,6 @@ impl App {
             View::Settings => Where::Settings(ui.get_settings_tab()),
             View::Shelf => Where::Shelf(ui.get_shown_shelf()),
             View::Page => self.page_ask.clone().map_or(Where::View(View::Home), Where::Page),
-            View::SongArtists => self.song_artists_of.clone().map_or(Where::View(View::Home), Where::SongArtists),
             View::Folders => self.folders.selected().cloned().map_or(Where::View(View::Folders), Where::Folder),
             view => Where::View(view),
         }
@@ -3274,7 +3272,6 @@ impl App {
             }
             Where::View(view) => self.show_view(view, at),
             Where::Page(ask) => self.show_page(ask, at),
-            Where::SongArtists(ask) => self.show_song_artists(ask, at),
             Where::Folder((source, id)) => {
                 if self.ui().get_view() != View::Folders {
                     self.show_view(View::Folders, at);
@@ -3406,16 +3403,6 @@ impl App {
                 Some(Req::Page(PageAsk::Genres))
             }
             View::Decades => Some(Req::Page(PageAsk::Decades)),
-            // Listed at once from the page's read where that is at hand.
-            View::SongArtists => {
-                let ask = self.song_artists_of.clone();
-                if reuse && self.page_groups.as_ref().is_some_and(|(read, _)| ask.as_ref() == Some(read)) {
-                    self.list_song_artists();
-                    None
-                } else {
-                    ask.map(Req::Page)
-                }
-            }
             View::Folders => Some(Req::Page(PageAsk::Folders)),
             View::Search => Some(Req::Page(PageAsk::Browse)),
             View::History => {
@@ -3485,10 +3472,7 @@ impl App {
     fn load(&mut self, req: Req) {
         if self.session.is_none() { return; }
         let ui = self.ui();
-        let parts = match self.songs_reading(&req) {
-            Some(reading) => sketch_of(Some(reading)),
-            None => sketch(&req),
-        };
+        let parts = self.grouped_sketch(&req).unwrap_or_else(|| sketch(&req));
         if matches!(req, Req::Page(PageAsk::Artist(..))) && ui.get_view() == View::Artists {
             ui.set_artist_reading(true);
             ui.set_artist_sketch(ModelRc::new(VecModel::from(parts)));
@@ -3689,12 +3673,13 @@ impl App {
         ui.set_page_bio("".into());
         ui.set_page_links(ModelRc::default());
         ui.set_page_similar(ModelRc::default());
-        // A genre's or a decade's views come with its songs ([`App::show_songs_view`]).
+        // A genre's or a decade's views come with its songs ([`App::show_grouped`]), unnarrowed.
+        self.grouped = None;
+        self.grouped_narrowed.clear();
         ui.set_page_views(ModelRc::default());
         ui.set_page_view(-1);
-        ui.set_page_grouped(false);
-        ui.set_page_artists(ModelRc::default());
-        ui.set_page_albums(ModelRc::default());
+        ui.set_page_shows(PageView::None);
+        ui.set_page_cards(ModelRc::default());
         ui.set_page_loose(0);
         (self.page_tint, self.page_tint_asked) = (None, None);
         self.page_colours(None);
@@ -4039,7 +4024,7 @@ impl App {
                     self.songs_facets = Some(facets);
                     self.show_song_sorts();
                 }
-                if ui.get_meta_filter_open() && self.filter_for_albums == albums {
+                if ui.get_meta_filter_open() && self.filter_for == FilterFor::library(albums) {
                     self.show_meta_filter_dialog();
                 }
             }
@@ -4129,17 +4114,9 @@ impl App {
                 ui.set_decades(decade_lines(&decades));
             }
             Data::Page(PageGot::Decades(v)) if shown => ui.set_decades(decade_lines(&v)),
-            Data::Page(PageGot::Decade { songs, groups }) if shown => {
+            Data::Page(PageGot::Decade(page)) if shown => {
                 let Req::Page(PageAsk::Decade(start)) = req else { return };
-                if self.song_groups_read(PageAsk::Decade(start), groups) {
-                    return;
-                }
-                ui.set_page_title(words::decade(start).into());
-                ui.set_page_caption(if songs.is_empty() { String::new() } else { words::songs_caption(songs.len(), songs.iter().map(|s| s.duration as u64).sum()) }.into());
-                self.set_page_art(songs.iter().find_map(|s| s.cover_art.clone()));
-                self.page_songs = songs;
-                self.page_actions(PageKind::Playlist { imported: false });
-                self.show_songs_view();
+                self.grouped_read(PageAsk::Decade(start), words::decade(start), page);
             }
             Data::Page(PageGot::Folders(v)) => {
                 self.folders.listed(&v);
@@ -4183,20 +4160,12 @@ impl App {
                 self.show_downloads();
             }
             Data::DownloadProgress(s, failures) if ui.get_view() == View::Downloads => self.download_keys = download_sections_shown(&ui, &s, &failures),
-            Data::Page(PageGot::Genre { songs, cover, groups }) if shown => {
+            Data::Page(PageGot::Genre(page)) if shown => {
                 let Req::Page(PageAsk::Genre(name)) = req else { return };
-                if self.song_groups_read(PageAsk::Genre(name.clone()), groups) {
-                    return;
-                }
-                ui.set_page_title(name.as_str().into());
-                ui.set_page_caption(if songs.is_empty() { String::new() } else { words::songs_caption(songs.len(), songs.iter().map(|s| s.duration as u64).sum()) }.into());
-                self.set_page_art(cover);
-                self.page_songs = songs;
-                self.page_actions(PageKind::Playlist { imported: false });
-                self.show_songs_view();
+                self.grouped_read(PageAsk::Genre(name.clone()), name, page);
             }
             Data::Page(PageGot::ArtistAbout(a)) if shown => show_about(&ui, &a),
-            Data::Downloads(..) | Data::DownloadProgress(..) | Data::Page(PageGot::Album(_) | PageGot::Artist(_) | PageGot::ArtistAbout(_) | PageGot::Playlist(_) | PageGot::Mix(_) | PageGot::Genre { .. } | PageGot::Browse { .. } | PageGot::Decades(_) | PageGot::Decade { .. } | PageGot::Folder(_) | PageGot::Downloads(_) | PageGot::DownloadProgress(_) | PageGot::Stats { .. }) => {}
+            Data::Downloads(..) | Data::DownloadProgress(..) | Data::Page(PageGot::Album(_) | PageGot::Artist(_) | PageGot::ArtistAbout(_) | PageGot::Playlist(_) | PageGot::Mix(_) | PageGot::Genre(_) | PageGot::Browse { .. } | PageGot::Decades(_) | PageGot::Decade(_) | PageGot::Folder(_) | PageGot::Downloads(_) | PageGot::DownloadProgress(_) | PageGot::Stats { .. }) => {}
         }
     }
 
@@ -4455,31 +4424,89 @@ impl App {
         nori_core::browse::songs_view_saved(self.root.app.settings.current().unwrap_or_default().list_prefs)
     }
 
-    /// Page `ask`'s songs by album and by artist, read: kept for its Albums view and its artists' list. True
-    /// where the list of its artists asked for them, the page itself not shown.
-    fn song_groups_read(&mut self, ask: PageAsk, groups: nori_core::pages::SongGroups) -> bool {
-        let listed = self.ui().get_view() == View::SongArtists && self.song_artists_of.as_ref() == Some(&ask);
-        self.page_groups = Some((ask, groups));
-        if listed {
-            self.list_song_artists();
+    /// Page `ask` (a genre's or a decade's, titled `title`) read: its head, its picture made of its biggest
+    /// albums' covers, and the view it was left in. A newer read of the same page keeps how its views were
+    /// narrowed.
+    fn grouped_read(&mut self, ask: PageAsk, title: String, page: Arc<nori_core::grouped::GroupedPage>) {
+        show_grouped_head(&self.ui(), &title, &page);
+        let first = page.groups.covers.first().cloned();
+        self.page_songs = page.songs.clone();
+        if self.grouped.as_ref().is_none_or(|(read, _)| *read != ask) {
+            self.grouped_narrowed.clear();
         }
-        listed
+        self.grouped = Some((ask, page));
+        self.set_page_art(first);
+        self.page_actions(PageKind::Playlist { imported: false });
+        self.show_grouped();
     }
 
-    /// The genre's or decade's page shown in the view it was left in, where its songs offer it: its views'
-    /// pills, then its albums under its artists, or its songs.
-    fn show_songs_view(&self) {
-        let groups = self.page_groups.as_ref().filter(|(ask, _)| self.page_ask.as_ref() == Some(ask)).map(|(_, g)| g);
-        if let Some(groups) = groups {
-            show_song_groups(&self.ui(), groups, self.songs_view_saved());
+    /// The genre's or decade's page shown, and the view it shows (the core's `songs_view_shown`), where its
+    /// songs offer views.
+    fn grouped_view(&self) -> Option<(&nori_core::grouped::GroupedPage, nori_core::browse::SongsView)> {
+        let (ask, page) = self.grouped.as_ref()?;
+        if self.page_ask.as_ref() != Some(ask) || nori_core::browse::songs_views(&page.groups).is_empty() {
+            return None;
         }
-        self.show_page_songs();
+        Some((page, nori_core::browse::songs_view_shown(self.songs_view_saved(), &page.groups)))
+    }
+
+    /// The order `view` of genre and decade pages was left in (the core's `grouped_order_saved`).
+    fn grouped_order(&self, view: nori_core::browse::SongsView) -> nori_core::grouped::GroupedOrder {
+        nori_core::grouped::grouped_order_saved(self.root.app.settings.current().unwrap_or_default().list_prefs, view)
+    }
+
+    /// What `view` shows of the page: in its order, narrowed by its Filter and by the Find field.
+    fn grouped_ask(&self, view: nori_core::browse::SongsView) -> nori_core::grouped::GroupedAsk {
+        let narrowed = self.grouped_narrowed.get(&view).cloned().unwrap_or_default();
+        nori_core::grouped::GroupedAsk { order: self.grouped_order(view), favorites: narrowed.favorites, filter: narrowed.filter, find: self.find.clone() }
+    }
+
+    /// The genre's or decade's page in the view it was left in: its views' pills, the view's list bar and
+    /// what it shows; where its songs offer no views, them as a playlist's.
+    fn show_grouped(&self) {
+        let ui = self.ui();
+        let Some((page, view)) = self.grouped_view() else {
+            ui.set_page_views(ModelRc::default());
+            ui.set_page_view(-1);
+            ui.set_page_shows(PageView::None);
+            ui.set_page_cards(ModelRc::default());
+            ui.set_page_loose(0);
+            self.show_page_songs();
+            return;
+        };
+        let narrowed = self.grouped_narrowed.get(&view).cloned().unwrap_or_default();
+        show_grouped_bar(&ui, page, view, &self.grouped_order(view), &narrowed, self.stars());
+        self.show_grouped_rows();
+    }
+
+    /// What the genre's or decade's view shows, ordered and narrowed (`GroupedPage::rows`): its albums' or
+    /// its artists' cards, or its songs' rows, each by its place in the page's songs, so that a row played
+    /// or its menu is that song.
+    fn show_grouped_rows(&self) {
+        use nori_core::browse::SongsView;
+        let ui = self.ui();
+        let Some((page, view)) = self.grouped_view() else { return };
+        let rows = page.rows(view, self.grouped_ask(view));
+        put_cards(ui.get_page_cards(), grouped_cards(page, view, &rows), |m| ui.set_page_cards(m));
+        ui.set_page_loose(if view == SongsView::Albums { page.groups.loose as i32 } else { 0 });
+        let songs = if view == SongsView::Songs { self.rows_at(&page.songs, rows.iter().map(|&at| at as usize), true) } else { Vec::new() };
+        show_in(ui.get_page_songs(), songs, |m| ui.set_page_songs(m));
+        ui.set_page_songs_more(false);
+        // The list bar's Find field stands for the Filter field a playlist's songs have.
+        ui.set_page_filter_offered(false);
+    }
+
+    /// The songs of the genre's or decade's Songs view as it shows them, and where song `at` of the page's
+    /// is among them: what playing it plays.
+    fn grouped_songs_from(&self, at: usize) -> Option<(Vec<Song>, usize)> {
+        let (page, view) = self.grouped_view().filter(|(_, v)| *v == nori_core::browse::SongsView::Songs)?;
+        songs_shown_from(&page.songs, &page.rows(view, self.grouped_ask(view)), at)
     }
 
     /// The `at`th of the page's views picked (`page-views`).
     fn pick_songs_view(&mut self, at: i32) {
-        let Some((_, groups)) = &self.page_groups else { return };
-        if let Some(&view) = nori_core::browse::songs_views(groups).get(at as usize) {
+        let Some((_, page)) = &self.grouped else { return };
+        if let Some(&view) = nori_core::browse::songs_views(&page.groups).get(at as usize) {
             self.keep_songs_view(view);
         }
     }
@@ -4491,58 +4518,44 @@ impl App {
         if songs_view_kept_in(&mut prefs, view) {
             settings.put(prefs);
         }
-        self.show_songs_view();
+        self.show_grouped();
     }
 
-    /// The genre's or decade's page shown lists all its artists: its artists' shelf's title pressed.
-    fn open_song_artists(&mut self) {
-        let Some(ask) = self.page_ask.clone().filter(|a| matches!(a, PageAsk::Genre(_) | PageAsk::Decade(_))) else { return };
-        self.moved(Where::SongArtists(ask.clone()));
-        self.show_song_artists(ask, Spot::default());
+    /// Order `at` of the view's menu picked: another order its own way, the same one turned around (the
+    /// core's `grouped_order_picked`); the view keeps it on every genre's and decade's page.
+    fn pick_grouped_order(&mut self, at: usize) {
+        let Some(view) = self.grouped_view().map(|(_, v)| v) else { return };
+        let Some(sort) = nori_core::grouped::grouped_sorts(view).into_iter().nth(at) else { return };
+        let order = nori_core::grouped::grouped_order_picked(self.grouped_order(view), sort);
+        let settings = &self.root.app.settings;
+        let mut prefs = settings.current().unwrap_or_default();
+        if grouped_order_kept_in(&mut prefs, view, &order) {
+            settings.put(prefs);
+        }
+        self.show_grouped();
     }
 
-    /// Lists the artists of page `ask`'s songs, as it was left at `at`: at once where its songs were read
-    /// last, else once they are read again ([`App::song_groups_read`]).
-    fn show_song_artists(&mut self, ask: PageAsk, at: Spot) {
-        self.song_artists_of = Some(ask);
-        let ui = self.ui();
-        ui.set_song_artists(ModelRc::default());
-        ui.set_song_artists_filter(false);
-        self.show_view(View::SongArtists, at);
-    }
-
-    /// The artists `View::SongArtists` lists, A–Z, as the find text narrows them.
-    fn list_song_artists(&self) {
-        let ui = self.ui();
-        let Some((_, groups)) = self.page_groups.as_ref().filter(|(ask, _)| self.song_artists_of.as_ref() == Some(ask)) else { return };
-        let (shown, filter) = song_artist_lines(&groups.artists, &self.find);
-        ui.set_song_artists_filter(filter);
-        put_cards(ui.get_song_artists(), shown, |m| ui.set_song_artists(m));
-    }
-
-    /// What a genre's or a decade's page stands in for while it reads: the artists of its list, the shape of
-    /// its Albums view where pages of songs were left in it, else its songs (the core's `sketch`).
-    fn songs_reading(&self, req: &Req) -> Option<nori_core::sketch::Reading> {
-        use nori_core::sketch::Reading;
+    /// What a genre's or a decade's page stands in for while it reads: the view pages of songs were left in,
+    /// its songs (the core's `sketch`) where that is them.
+    fn grouped_sketch(&self, req: &Req) -> Option<Vec<SketchPart>> {
+        use nori_core::browse::SongsView;
         let Req::Page(PageAsk::Genre(_) | PageAsk::Decade(_)) = req else { return None };
-        Some(match self.ui().get_view() {
-            View::SongArtists => Reading::Artists,
-            _ if self.songs_view_saved() == nori_core::browse::SongsView::Albums => Reading::Grouped,
-            _ => Reading::Songs,
-        })
+        match self.songs_view_saved() {
+            SongsView::Albums => Some(sketch_of(Some(nori_core::sketch::Reading::Albums))),
+            // No reading of the core's is a grid of round cards: the artists' stand in for themselves.
+            SongsView::Artists => Some(vec![SketchPart { kind: SketchKind::Grid, art: SketchArt::Round }]),
+            SongsView::Songs => None,
+        }
     }
 
     /// [`App::show_page_songs`], each row that was listed before sliding from where it stood (`places`, by
     /// song) and each new one fading in, unless the find text narrows the list.
     fn show_page_rows(&self, places: &[Option<u32>]) {
-        let ui = self.ui();
-        // A genre's or a decade's Albums view lists none of its songs: no row is made for them.
-        if ui.get_page_grouped() {
-            show_in(ui.get_page_songs(), Vec::new(), |m| ui.set_page_songs(m));
-            ui.set_page_songs_more(false);
-            ui.set_page_filter_offered(false);
-            return;
+        // A genre's or a decade's page lists what its view shows.
+        if self.grouped_view().is_some() {
+            return self.show_grouped_rows();
         }
+        let ui = self.ui();
         let all = self.page_songs_all || ui.get_page_kind() != PageLayout::Artist;
         let n = nori_core::browse::songs_shown(self.page_songs.len() as u32, all) as usize;
         let rows = self.rows(&self.page_songs[..n], ui.get_page_kind() != PageLayout::Artist);
@@ -4576,23 +4589,32 @@ impl App {
     }
 
     fn rows_with(&self, songs: &[Song], page: bool, filter: bool) -> Vec<SongRow> {
+        let find = nori_core::pages::Find::new(&self.find);
+        self.rows_at(songs, (0..songs.len()).filter(|&i| !filter || find.keeps_song(&songs[i])), page)
+    }
+
+    /// The rows of songs `at` of `songs`, in that order, each by its place in `songs`; their download marks
+    /// are those of all of `songs`.
+    fn rows_at(&self, songs: &[Song], at: impl Iterator<Item = usize>, page: bool) -> Vec<SongRow> {
         use nori_core::menus::DownloadGlyph;
         let heard = self.heard.as_ref();
-        let find = nori_core::pages::Find::new(&self.find);
         let ids: Vec<nori_core::ItemKey> = songs.iter().map(nori_core::Keyed::key).collect();
         let marks = self.session.as_ref().map(|s| s.download_glyphs(&ids, page)).unwrap_or_default();
         let stars = self.session.as_ref().is_some_and(|s| s.rules().stars);
-        let row = |(i, s): (usize, &Song)| SongRow {
-            by: if self.asked.contains(&s.id) { words::asked().into() } else { SharedString::default() },
-            mark: match marks.get(i) {
-                Some(DownloadGlyph::Done) => 2,
-                Some(DownloadGlyph::Ring | DownloadGlyph::Failed) => 1,
-                _ => 0,
-            },
-            sealed: stars && self.starred(s),
-            ..row(s, i, heard.is_some_and(|h| nori_core::Keyed::is(s, h)))
+        let row = |i: usize| {
+            let s = &songs[i];
+            SongRow {
+                by: if self.asked.contains(&s.id) { words::asked().into() } else { SharedString::default() },
+                mark: match marks.get(i) {
+                    Some(DownloadGlyph::Done) => 2,
+                    Some(DownloadGlyph::Ring | DownloadGlyph::Failed) => 1,
+                    _ => 0,
+                },
+                sealed: stars && self.starred(s),
+                ..row(s, i, heard.is_some_and(|h| nori_core::Keyed::is(s, h)))
+            }
         };
-        songs.iter().enumerate().filter(|(_, s)| !filter || find.keeps_song(s)).map(row).collect()
+        at.map(row).collect()
     }
 
     /// Why a playlist does not take some songs, in words.
@@ -4683,9 +4705,6 @@ impl App {
         self.show_favorites();
         self.show_songs();
         self.show_page_songs();
-        if ui.get_view() == View::SongArtists {
-            self.list_song_artists();
-        }
     }
 
     /// Whether the Albums (`albums`) or the Songs list offers its metadata filter: the profile is indexed and
@@ -4725,14 +4744,53 @@ impl App {
 
     /// The Filter's Favorites switched: the list it is open for shows only the favorites, or all again, in the same order.
     fn toggle_favorites_filter(&mut self) {
-        if self.filter_for_albums {
-            self.albums_favorites = !self.albums_favorites;
-            self.reload_albums();
-        } else {
-            self.songs_favorites = !self.songs_favorites;
-            self.read_songs();
-        }
+        let target = self.filter_for;
+        let Some((_, favorites)) = self.filter_of_mut(target) else { return };
+        *favorites = !*favorites;
+        self.filter_applied(target);
         self.show_meta_filter_dialog();
+    }
+
+    /// The filter of list `target` and whether it keeps only the favorites, to change; none for a page that
+    /// shows no view.
+    fn filter_of_mut(&mut self, target: FilterFor) -> Option<(&mut LibraryFilter, &mut bool)> {
+        match target {
+            FilterFor::Albums => Some((&mut self.albums_filter, &mut self.albums_favorites)),
+            FilterFor::Songs => Some((&mut self.songs_filter, &mut self.songs_favorites)),
+            FilterFor::Page => {
+                let view = self.grouped_view()?.1;
+                let n = self.grouped_narrowed.entry(view).or_default();
+                Some((&mut n.filter, &mut n.favorites))
+            }
+        }
+    }
+
+    /// The filter the open dialog edits and whether it keeps only the favorites.
+    fn meta_filter(&self) -> (LibraryFilter, bool) {
+        match self.filter_for {
+            FilterFor::Albums => (self.albums_filter.clone(), self.albums_favorites),
+            FilterFor::Songs => (self.songs_filter.clone(), self.songs_favorites),
+            FilterFor::Page => self.grouped_view().and_then(|(_, view)| self.grouped_narrowed.get(&view)).map(|n| (n.filter.clone(), n.favorites)).unwrap_or_default(),
+        }
+    }
+
+    /// What the list the open dialog narrows holds: albums, artists or songs.
+    fn meta_filter_of(&self) -> nori_core::browse::SongsView {
+        use nori_core::browse::SongsView;
+        match self.filter_for {
+            FilterFor::Albums => SongsView::Albums,
+            FilterFor::Songs => SongsView::Songs,
+            FilterFor::Page => self.grouped_view().map_or(SongsView::Songs, |(_, view)| view),
+        }
+    }
+
+    /// List `target`, its filter changed, read or shown again.
+    fn filter_applied(&mut self, target: FilterFor) {
+        match target {
+            FilterFor::Albums => self.reload_albums(),
+            FilterFor::Songs => self.read_songs(),
+            FilterFor::Page => self.show_grouped(),
+        }
     }
 
     /// Reads the album list again from the top, in its order and filter.
@@ -4904,11 +4962,14 @@ impl App {
         }
     }
 
-    fn open_meta_filter(&mut self, albums: bool) {
-        self.filter_for_albums = albums;
+    fn open_meta_filter(&mut self, target: FilterFor) {
+        self.filter_for = target;
         self.filter_picking = None;
         self.filter_query.clear();
-        self.load_facets_if_needed(albums);
+        // A genre's or a decade's page holds what its Filter offers.
+        if target != FilterFor::Page {
+            self.load_facets_if_needed(target == FilterFor::Albums);
+        }
         self.show_meta_filter_dialog();
         self.ui().set_meta_filter_open(true);
     }
@@ -4921,11 +4982,14 @@ impl App {
 
     fn show_meta_filter_dialog(&self) {
         let ui = self.ui();
-        let albums = self.filter_for_albums;
-        let filter = if albums { &self.albums_filter } else { &self.songs_filter };
-        let favorites = if albums { self.albums_favorites } else { self.songs_favorites };
-        let empty = LibraryFacets::default();
-        let facets = if albums { self.albums_facets.as_ref() } else { self.songs_facets.as_ref() }.filter(|_| self.described(albums)).unwrap_or(&empty);
+        let of = self.meta_filter_of();
+        let albums = of == nori_core::browse::SongsView::Albums;
+        let (filter, favorites) = self.meta_filter();
+        let facets = match self.filter_for {
+            FilterFor::Page => self.grouped_view().map(|(page, view)| page.facets(view)).unwrap_or_default(),
+            FilterFor::Albums => self.albums_facets.clone().filter(|_| self.described(true)).unwrap_or_default(),
+            FilterFor::Songs => self.songs_facets.clone().filter(|_| self.described(false)).unwrap_or_default(),
+        };
         ui.set_meta_filter_any(!filter.is_empty() || favorites);
         ui.set_meta_filter_favorites_offered(self.stars());
         ui.set_meta_filter_favorites(favorites);
@@ -4990,7 +5054,7 @@ impl App {
             if !ui.get_meta_filter_query().is_empty() {
                 ui.set_meta_filter_query(SharedString::default());
             }
-            ui.set_meta_filter_title(words::filter_title(albums).into());
+            ui.set_meta_filter_title(words::filter_title(of).into());
             let mut rows = Vec::new();
             let mut add = |field: &str, value: Option<String>| {
                 let active = value.is_some();
@@ -5033,7 +5097,8 @@ impl App {
     fn apply_meta_filter_value(&mut self, value: &str) {
         let Some(field) = self.filter_picking.take() else { return };
         self.filter_query.clear();
-        let filter = if self.filter_for_albums { &mut self.albums_filter } else { &mut self.songs_filter };
+        let target = self.filter_for;
+        let Some((filter, _)) = self.filter_of_mut(target) else { return };
         let opt = (!value.is_empty()).then(|| value.to_string());
         match field.as_str() {
             "genre" => filter.genre = opt,
@@ -5052,18 +5117,13 @@ impl App {
             _ => {}
         }
         self.show_meta_filter_dialog();
-        if self.filter_for_albums {
-            self.reload_albums();
-        } else {
-            self.read_songs();
-        }
+        self.filter_applied(target);
     }
 
-    fn remove_meta_filter(&mut self, albums: bool, field: &str) {
-        let filter = if albums { &mut self.albums_filter } else { &mut self.songs_filter };
+    fn remove_meta_filter(&mut self, target: FilterFor, field: &str) {
+        let Some((filter, favorites)) = self.filter_of_mut(target) else { return };
         match field {
-            "favorites" if albums => self.albums_favorites = false,
-            "favorites" => self.songs_favorites = false,
+            "favorites" => *favorites = false,
             "genre" => filter.genre = None,
             "year" => (filter.year_from, filter.year_to) = (0, 0),
             "grouping" => filter.grouping = None,
@@ -5072,23 +5132,17 @@ impl App {
             "compilation" => filter.compilation = None,
             _ => return,
         }
-        if self.ui().get_meta_filter_open() && self.filter_for_albums == albums {
+        if self.ui().get_meta_filter_open() && self.filter_for == target {
             self.show_meta_filter_dialog();
         }
-        if albums {
-            self.reload_albums();
-        } else {
-            self.read_songs();
-        }
+        self.filter_applied(target);
     }
 
     fn clear_meta_filter(&mut self) {
-        if self.filter_for_albums {
-            (self.albums_filter, self.albums_favorites) = (LibraryFilter::default(), false);
-            self.reload_albums();
-        } else {
-            (self.songs_filter, self.songs_favorites) = (LibraryFilter::default(), false);
-            self.read_songs();
+        let target = self.filter_for;
+        if let Some((filter, favorites)) = self.filter_of_mut(target) {
+            (*filter, *favorites) = (LibraryFilter::default(), false);
+            self.filter_applied(target);
         }
         self.filter_picking = None;
         self.filter_query.clear();
@@ -5759,6 +5813,11 @@ impl App {
         if (list == 2 || list == 4) && how == -1 {
             self.search_used();
             return self.play_found(one);
+        }
+        // A genre's or a decade's songs play as its Songs view shows them, ordered and narrowed.
+        if let Some((songs, at)) = (list == 0 && how == -1).then(|| self.grouped_songs_from(i)).flatten() {
+            let origin = self.page_fetch.as_ref().map(Fetch::origin);
+            return self.on_session(|s| s.play(songs, at, false, origin));
         }
         let (songs, origin) = match list {
             0 => (self.page_songs.clone(), self.page_fetch.as_ref().map(Fetch::origin)),
@@ -10328,43 +10387,118 @@ fn song_artist_card(a: &nori_core::pages::SongArtist) -> Card {
     Card { sub: words::songs(a.songs as usize).into(), ..artist_card(&a.artist) }
 }
 
-/// The artists of a genre's or a decade's songs as their list shows them: A–Z, those `find` keeps; and
-/// whether they are enough to want its Filter field.
-fn song_artist_lines(artists: &[nori_core::pages::SongArtist], find: &str) -> (Vec<Card>, bool) {
-    let find = nori_core::pages::Find::new(find);
-    let named = nori_core::pages::song_artists_by_name(artists.to_vec());
-    (named.iter().filter(|a| find.keeps(&[a.artist.name.as_str()])).map(song_artist_card).collect(), named.len() > 1)
-}
-
 /// Keeps `view` in `prefs` as the one genre and decade pages show; whether that changed them.
 fn songs_view_kept_in(prefs: &mut nori_core::settings::StoredPrefs, view: nori_core::browse::SongsView) -> bool {
     let kept = nori_core::browse::songs_view_kept(view);
     prefs.list_prefs.insert(kept.key, kept.value.clone()).as_ref() != Some(&kept.value)
 }
 
-/// A genre's or a decade's page with its songs grouped as `groups`, in the view pages of songs were left in
-/// (`saved`) where they offer it: its views as pills ("48 albums", "312 songs"), and in its Albums view its
-/// artists' shelf, its albums' grid and how many songs are on no album. The view it shows.
-fn show_song_groups(ui: &AppWindow, groups: &nori_core::pages::SongGroups, saved: nori_core::browse::SongsView) -> nori_core::browse::SongsView {
-    use nori_core::browse::{songs_view_shown, songs_views, SongsView};
+/// Keeps `order` in `prefs` as the one `view` of genre and decade pages is in; whether that changed them.
+fn grouped_order_kept_in(prefs: &mut nori_core::settings::StoredPrefs, view: nori_core::browse::SongsView, order: &nori_core::grouped::GroupedOrder) -> bool {
+    let mut changed = false;
+    for kept in nori_core::grouped::grouped_order_kept(view, order) {
+        changed |= prefs.list_prefs.insert(kept.key, kept.value.clone()).as_ref() != Some(&kept.value);
+    }
+    changed
+}
+
+/// Songs `rows` of `songs`, as a view shows them, and where song `at` of `songs` is among them; none where
+/// the view does not show it.
+fn songs_shown_from(songs: &[Song], rows: &[u32], at: usize) -> Option<(Vec<Song>, usize)> {
+    let from = rows.iter().position(|&r| r as usize == at)?;
+    Some((rows.iter().filter_map(|&r| songs.get(r as usize).cloned()).collect(), from))
+}
+
+/// The list the metadata filter dialog narrows: the Library's Albums or Songs, or the view of the genre's or
+/// decade's page shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterFor {
+    Albums,
+    Songs,
+    Page,
+}
+
+impl FilterFor {
+    fn library(albums: bool) -> Self {
+        if albums { FilterFor::Albums } else { FilterFor::Songs }
+    }
+}
+
+/// What a view of a genre's or a decade's page is narrowed to by its Filter: only the favorites, and the
+/// metadata.
+#[derive(Debug, Clone, Default)]
+struct Narrowed {
+    favorites: bool,
+    filter: LibraryFilter,
+}
+
+/// The core's view of a page of songs as app.slint names it.
+fn page_view(view: nori_core::browse::SongsView) -> PageView {
+    use nori_core::browse::SongsView;
+    match view {
+        SongsView::Albums => PageView::Albums,
+        SongsView::Artists => PageView::Artists,
+        SongsView::Songs => PageView::Songs,
+    }
+}
+
+/// The cards of `view` of `page` at `rows` (`GroupedPage::rows`): its albums', or its artists', each saying
+/// how many of the page's songs are theirs; none for its songs.
+fn grouped_cards(page: &nori_core::grouped::GroupedPage, view: nori_core::browse::SongsView, rows: &[u32]) -> Vec<Card> {
+    use nori_core::browse::SongsView;
+    let groups = &page.groups;
+    match view {
+        SongsView::Albums => rows.iter().filter_map(|&at| groups.albums.get(at as usize)).map(album_card).collect(),
+        SongsView::Artists => rows.iter().filter_map(|&at| groups.artists.get(at as usize)).map(song_artist_card).collect(),
+        SongsView::Songs => Vec::new(),
+    }
+}
+
+/// A genre's or a decade's page's head: its title, what it holds, and its picture, its albums' covers (the
+/// core's `SongGroups::covers`): four drawn as a mix's, two by two, fewer the first alone (app.slint's head,
+/// `page-art` the first).
+fn show_grouped_head(ui: &AppWindow, title: &str, page: &nori_core::grouped::GroupedPage) {
+    let songs = &page.songs;
+    ui.set_page_title(title.into());
+    ui.set_page_caption(if songs.is_empty() { String::new() } else { words::songs_caption(songs.len(), songs.iter().map(|s| s.duration as u64).sum()) }.into());
+    ui.set_page_covers(ModelRc::new(VecModel::from(page.groups.covers.iter().map(SharedString::from).collect::<Vec<_>>())));
+}
+
+/// A genre's or a decade's page showing `view`: its views as pills ("48 albums", "8 artists", "312 songs"),
+/// that one raised, and its list bar: its orders, `order` marked with the way it runs, and its Filter, with
+/// a chip for each of `narrowed`'s filters. The Filter is offered where the profile keeps favorites or the
+/// view's items carry tags it narrows by.
+fn show_grouped_bar(ui: &AppWindow, page: &nori_core::grouped::GroupedPage, view: nori_core::browse::SongsView, order: &nori_core::grouped::GroupedOrder, narrowed: &Narrowed, stars: bool) {
+    use nori_core::browse::{songs_views, SongsView};
+    use nori_core::grouped::{grouped_order_way, grouped_sorts, GroupedOrder};
+    let groups = &page.groups;
     let views = songs_views(groups);
-    let shown = songs_view_shown(saved, groups);
     let labels: Vec<SharedString> = views
         .iter()
         .map(|v| match v {
             SongsView::Albums => words::albums(groups.albums.len() as u32).into(),
+            SongsView::Artists => words::artists(groups.artists.len()).into(),
             SongsView::Songs => words::songs(groups.songs as usize).into(),
         })
         .collect();
     show_in(ui.get_page_views(), labels, |m| ui.set_page_views(m));
-    ui.set_page_view(views.iter().position(|v| *v == shown).map_or(-1, |at| at as i32));
-    let grouped = shown == SongsView::Albums;
-    ui.set_page_grouped(grouped);
-    let (artists, albums) = if grouped { (groups.artists.iter().map(song_artist_card).collect(), groups.albums.iter().map(album_card).collect()) } else { (Vec::new(), Vec::new()) };
-    put_cards(ui.get_page_artists(), artists, |m| ui.set_page_artists(m));
-    put_cards(ui.get_page_albums(), albums, |m| ui.set_page_albums(m));
-    ui.set_page_loose(if grouped { groups.loose as i32 } else { 0 });
-    shown
+    ui.set_page_view(views.iter().position(|v| *v == view).map_or(-1, |at| at as i32));
+    ui.set_page_shows(page_view(view));
+    let sorts = grouped_sorts(view);
+    let labels: Vec<SharedString> = sorts.iter().map(|s| words::grouped_sort(s).into()).collect();
+    let ways: Vec<i32> = sorts
+        .iter()
+        .map(|s| match grouped_order_way(&GroupedOrder { sort: s.clone(), reversed: *s == order.sort && order.reversed }) {
+            SortDirection::Ascending => 1,
+            SortDirection::Descending => -1,
+            SortDirection::Shuffled => 0,
+        })
+        .collect();
+    show_in(ui.get_page_sorts(), labels, |m| ui.set_page_sorts(m));
+    show_in(ui.get_page_sort_ways(), ways, |m| ui.set_page_sort_ways(m));
+    ui.set_page_sort(sorts.iter().position(|s| *s == order.sort).unwrap_or(0) as i32);
+    ui.set_page_meta_offered(stars || narrowed.favorites || !narrowed.filter.is_empty() || !page.facets(view).is_empty());
+    ui.set_page_meta_chips(filter_chips(&narrowed.filter, narrowed.favorites));
 }
 
 fn pick_picture() -> Option<rfd::FileHandle> {
@@ -17927,64 +18061,164 @@ pub(crate) mod tests {
     }
 
     /// A genre's songs as the fixture server's: eight albums by five artists, and two songs on no album.
+    /// Beta Band's are calm, and one of the long album's is a favorite.
     fn genre_songs() -> Vec<Song> {
         let mut songs = super::search_tests::fixture("track").songs;
         let loose = |i: u32| Song { id: format!("loose-{i}"), title: format!("Loose Track {i}"), artist: "Beta Band".into(), artist_id: Some("ar-beta".into()), duration: 200, ..Default::default() };
         songs.extend([loose(1), loose(2)]);
+        for s in songs.iter_mut().filter(|s| s.artist == "Beta Band") {
+            s.moods = vec!["Calm".into()];
+        }
+        songs.iter_mut().find(|s| s.id == "long-3").unwrap().starred = true;
         songs
+    }
+
+    fn genre_page() -> nori_core::grouped::GroupedPage {
+        let songs = genre_songs();
+        let groups = nori_core::pages::song_groups(&songs);
+        nori_core::grouped::GroupedPage::of(songs, groups)
     }
 
     fn texts(m: ModelRc<SharedString>) -> Vec<String> {
         m.iter().map(|s| s.to_string()).collect()
     }
 
-    /// A genre's or a decade's page opens on its albums, under its artists, those with the most songs first,
-    /// until it is left on its songs, which is kept for the next; a page whose songs are on no album offers
-    /// no choice and lists them.
+    /// What `view` of `page` shows as `narrowed` and `find` have it, in the order kept in `prefs`.
+    fn grouped_rows(page: &nori_core::grouped::GroupedPage, view: nori_core::browse::SongsView, prefs: &nori_core::settings::StoredPrefs, narrowed: &Narrowed, find: &str) -> Vec<u32> {
+        let order = nori_core::grouped::grouped_order_saved(prefs.list_prefs.clone(), view);
+        page.rows(view, nori_core::grouped::GroupedAsk { order, favorites: narrowed.favorites, filter: narrowed.filter.clone(), find: find.into() })
+    }
+
+    fn card_ids(cards: &[Card]) -> Vec<String> {
+        cards.iter().map(|c| c.id.to_string()).collect()
+    }
+
+    /// A genre's or a decade's page offers its albums, its artists and its songs, and opens on its albums
+    /// until it is left on another view, which is kept for the next; a page whose songs are on no album and
+    /// by no artist offers no choice and lists them.
     #[test]
-    fn a_genre_opens_on_its_albums_until_left_on_its_songs() {
-        use nori_core::browse::{songs_view_saved, SongsView};
+    fn a_genre_offers_three_views_and_keeps_the_one_left_on() {
+        use nori_core::browse::{songs_view_saved, songs_view_shown, SongsView};
         let ui = shown_window(1280.0, 820.0);
-        let groups = nori_core::pages::song_groups(&genre_songs());
+        let page = genre_page();
         let mut prefs = nori_core::settings::StoredPrefs::default();
-        assert_eq!(show_song_groups(&ui, &groups, songs_view_saved(prefs.list_prefs.clone())), SongsView::Albums, "albums the first time");
-        assert_eq!(texts(ui.get_page_views()), ["8 albums", "39 songs"]);
-        assert_eq!((ui.get_page_view(), ui.get_page_grouped(), ui.get_page_loose()), (0, true, 2));
-        assert_eq!(ui.get_page_albums().row_count(), 8);
-        let artists: Vec<(String, String)> = ui.get_page_artists().iter().map(|c| (c.title.to_string(), c.sub.to_string())).collect();
-        assert_eq!(artists[0], ("Nori E2E".to_string(), "12 songs".to_string()), "the most songs first: {artists:?}");
-        assert!(ui.get_page_artists().iter().all(|c| c.kind == 1), "each opens its artist");
+        let shown = |prefs: &nori_core::settings::StoredPrefs| songs_view_shown(songs_view_saved(prefs.list_prefs.clone()), &page.groups);
+        let bar = |prefs: &nori_core::settings::StoredPrefs, view| {
+            let order = nori_core::grouped::grouped_order_saved(prefs.list_prefs.clone(), view);
+            show_grouped_bar(&ui, &page, view, &order, &Narrowed::default(), false);
+        };
+        assert_eq!(shown(&prefs), SongsView::Albums, "albums the first time");
+        bar(&prefs, SongsView::Albums);
+        assert_eq!(texts(ui.get_page_views()), ["8 albums", "5 artists", "39 songs"]);
+        assert_eq!((ui.get_page_view(), ui.get_page_shows()), (0, PageView::Albums));
+        assert_eq!(texts(ui.get_page_sorts()), ["Artist", "Title", "Year", "Added", "Most played"], "the Library's album orders");
+        assert_eq!(ui.get_page_sort(), 0, "by artist the first time");
 
-        assert!(songs_view_kept_in(&mut prefs, SongsView::Songs), "Songs picked is kept");
-        assert!(!songs_view_kept_in(&mut prefs, SongsView::Songs), "and not again");
-        assert_eq!(show_song_groups(&ui, &groups, songs_view_saved(prefs.list_prefs.clone())), SongsView::Songs);
-        assert_eq!((ui.get_page_view(), ui.get_page_grouped(), ui.get_page_loose()), (1, false, 0));
-        assert_eq!((ui.get_page_albums().row_count(), ui.get_page_artists().row_count()), (0, 0), "no card made for the view not shown");
+        for (view, at, sorts) in [(SongsView::Artists, 1, vec!["Songs", "Name"]), (SongsView::Songs, 2, vec!["Title", "Artist", "Album", "Year", "Added", "Played", "Most played", "Longest"])] {
+            assert!(songs_view_kept_in(&mut prefs, view), "{view:?} picked is kept");
+            assert!(!songs_view_kept_in(&mut prefs, view), "and not again");
+            assert_eq!(shown(&prefs), view);
+            bar(&prefs, view);
+            assert_eq!((ui.get_page_view(), ui.get_page_shows()), (at, page_view(view)));
+            assert_eq!(texts(ui.get_page_sorts()), sorts);
+        }
+        assert_eq!(ui.get_page_sort(), 1, "the songs by artist the first time");
 
-        let loose: Vec<Song> = genre_songs().into_iter().filter(|s| s.album_id.is_none()).collect();
-        let none = nori_core::pages::song_groups(&loose);
-        assert_eq!(show_song_groups(&ui, &none, SongsView::Albums), SongsView::Songs, "no album: its songs");
-        assert!(texts(ui.get_page_views()).is_empty(), "and no pills, the caption in their place");
-        assert!(!ui.get_page_grouped());
+        // The Albums view's cards are albums; the Artists view's open their artists and say how many songs.
+        let all = |view| grouped_rows(&page, view, &prefs, &Narrowed::default(), "");
+        let albums = grouped_cards(&page, SongsView::Albums, &all(SongsView::Albums));
+        assert_eq!(albums.len(), 8);
+        assert!(albums.iter().all(|c| c.kind != 1));
+        let artists = grouped_cards(&page, SongsView::Artists, &all(SongsView::Artists));
+        let lines: Vec<String> = artists.iter().map(|c| format!("{} · {}", c.title, c.sub)).collect();
+        assert_eq!(lines, ["Nori E2E · 12 songs", "Beta Band · 10 songs", "Alpha Waves · 8 songs", "Gamma Ray Trio · 8 songs", "Nori Lyrics · 1 song"], "the most songs first");
+        assert!(artists.iter().all(|c| c.kind == 1), "each opens its artist");
+        assert!(grouped_cards(&page, SongsView::Songs, &all(SongsView::Songs)).is_empty(), "no card for the songs");
+
+        let loose: Vec<Song> = genre_songs().into_iter().filter(|s| s.album_id.is_none()).map(|s| Song { artist_id: None, ..s }).collect();
+        assert!(nori_core::browse::songs_views(&nori_core::pages::song_groups(&loose)).is_empty(), "no album and no artist: no pills");
     }
 
-    /// The list of a page's artists is A–Z, each with its songs, narrowed by the Filter field, which shows
-    /// where there are two or more.
+    /// An order picked is kept for its view alone, for every genre's and decade's page; picked again it turns
+    /// around, its pill's arrow with it.
     #[test]
-    fn a_pages_artists_list_a_to_z_and_narrow() {
-        let groups = nori_core::pages::song_groups(&genre_songs());
-        let names = |(cards, _): (Vec<Card>, bool)| cards.iter().map(|c| format!("{} · {}", c.title, c.sub)).collect::<Vec<_>>();
-        assert_eq!(names(song_artist_lines(&groups.artists, "")), ["Alpha Waves · 8 songs", "Beta Band · 10 songs", "Gamma Ray Trio · 8 songs", "Nori E2E · 12 songs", "Nori Lyrics · 1 song"]);
-        assert_eq!(names(song_artist_lines(&groups.artists, "nori")), ["Nori E2E · 12 songs", "Nori Lyrics · 1 song"]);
-        assert!(song_artist_lines(&groups.artists, "zzz").1, "the field stays while it finds nothing");
-        assert!(!song_artist_lines(&groups.artists[..1], "").1, "one artist needs no filter");
+    fn an_order_picked_is_kept_per_view() {
+        use nori_core::browse::SongsView;
+        use nori_core::grouped::{grouped_order_picked, grouped_order_saved, grouped_sorts};
+        let ui = shown_window(1280.0, 820.0);
+        let page = genre_page();
+        let mut prefs = nori_core::settings::StoredPrefs::default();
+        let year = grouped_sorts(SongsView::Albums)[2].clone();
+        let picked = grouped_order_picked(grouped_order_saved(prefs.list_prefs.clone(), SongsView::Albums), year.clone());
+        assert!(grouped_order_kept_in(&mut prefs, SongsView::Albums, &picked), "kept");
+        assert!(!grouped_order_kept_in(&mut prefs, SongsView::Albums, &picked), "and not again");
+        let order = grouped_order_saved(prefs.list_prefs.clone(), SongsView::Albums);
+        assert_eq!(order, picked);
+        show_grouped_bar(&ui, &page, SongsView::Albums, &order, &Narrowed::default(), false);
+        assert_eq!((ui.get_page_sort(), ui.get_page_sort_ways().row_data(2)), (2, Some(-1)), "by year, the newest first");
+        let ids = |prefs: &nori_core::settings::StoredPrefs| card_ids(&grouped_cards(&page, SongsView::Albums, &grouped_rows(&page, SongsView::Albums, prefs, &Narrowed::default(), "")));
+        assert_eq!(ids(&prefs), ["long", "gamma-2", "sung", "gamma-1", "beta-2", "beta-1", "alpha-2", "alpha-1"]);
+
+        let turned = grouped_order_picked(order, year);
+        assert!(grouped_order_kept_in(&mut prefs, SongsView::Albums, &turned));
+        show_grouped_bar(&ui, &page, SongsView::Albums, &turned, &Narrowed::default(), false);
+        assert_eq!(ui.get_page_sort_ways().row_data(2), Some(1), "the oldest first");
+        assert_eq!(ids(&prefs)[0], "alpha-1");
+
+        assert_eq!(grouped_order_saved(prefs.list_prefs.clone(), SongsView::Artists).sort, grouped_sorts(SongsView::Artists)[0], "the artists keep theirs");
+        let by_name = grouped_order_picked(grouped_order_saved(prefs.list_prefs.clone(), SongsView::Artists), grouped_sorts(SongsView::Artists)[1].clone());
+        assert!(grouped_order_kept_in(&mut prefs, SongsView::Artists, &by_name));
+        let artists = grouped_cards(&page, SongsView::Artists, &grouped_rows(&page, SongsView::Artists, &prefs, &Narrowed::default(), ""));
+        assert_eq!(artists.iter().map(|c| c.title.to_string()).collect::<Vec<_>>(), ["Alpha Waves", "Beta Band", "Gamma Ray Trio", "Nori E2E", "Nori Lyrics"]);
+        assert_eq!(ids(&prefs)[0], "alpha-1", "the albums' order stays");
     }
 
-    /// The Albums view draws the artists' shelf and the albums' grid and makes no song row; its pills, the
-    /// shelf's title, a card and the line of songs on no album do what they say. With
-    /// `NORI_DESKTOP_SHOTS` set, it and the Songs view and the artists' list are saved there.
+    /// The Filter narrows a view to its favorites and to what its items are tagged with, with a chip for each;
+    /// Find narrows it by name; a song played plays the songs as the view shows them.
     #[test]
-    fn a_genres_albums_view_draws_cards_not_song_rows() {
+    fn a_views_filter_and_find_narrow_it() {
+        use nori_core::browse::SongsView;
+        let ui = shown_window(1280.0, 820.0);
+        let page = genre_page();
+        let prefs = nori_core::settings::StoredPrefs::default();
+        let none = Narrowed::default();
+        let calm = Narrowed { filter: LibraryFilter { mood: Some("Calm".into()), ..Default::default() }, ..Default::default() };
+        let titles = |view, narrowed: &Narrowed, find: &str| grouped_cards(&page, view, &grouped_rows(&page, view, &prefs, narrowed, find)).iter().map(|c| c.title.to_string()).collect::<Vec<_>>();
+        assert_eq!(titles(SongsView::Artists, &calm, ""), ["Beta Band"]);
+        assert_eq!(card_ids(&grouped_cards(&page, SongsView::Albums, &grouped_rows(&page, SongsView::Albums, &prefs, &calm, ""))), ["beta-1", "beta-2"], "an album's mood is its songs'");
+        assert_eq!(grouped_rows(&page, SongsView::Songs, &prefs, &calm, "").len(), 10);
+        let favorites = Narrowed { favorites: true, ..Default::default() };
+        let starred = grouped_rows(&page, SongsView::Songs, &prefs, &favorites, "");
+        assert_eq!(starred.iter().map(|&at| page.songs[at as usize].id.as_str()).collect::<Vec<_>>(), ["long-3"]);
+        assert_eq!(titles(SongsView::Albums, &none, "second"), ["Second Wind", "Second Wind", "Second Wind"]);
+        assert_eq!(titles(SongsView::Artists, &none, "nori"), ["Nori E2E", "Nori Lyrics"]);
+        let found = grouped_rows(&page, SongsView::Songs, &prefs, &none, "long track 0");
+        assert_eq!(found.len(), 9);
+
+        // The Filter is offered for the tags the view's items carry, and shows a chip for each filter on.
+        let order = nori_core::grouped::grouped_order_saved(prefs.list_prefs.clone(), SongsView::Artists);
+        show_grouped_bar(&ui, &page, SongsView::Artists, &order, &calm, false);
+        assert!(ui.get_page_meta_offered());
+        assert_eq!(ui.get_page_meta_chips().iter().map(|c| (c.field.to_string(), c.label.to_string())).collect::<Vec<_>>(), [("mood".to_string(), "Calm".to_string())]);
+        let untagged = nori_core::grouped::GroupedPage::of(Vec::new(), nori_core::pages::SongGroups::default());
+        show_grouped_bar(&ui, &untagged, SongsView::Songs, &order, &none, false);
+        assert!(!ui.get_page_meta_offered(), "nothing to narrow by");
+        show_grouped_bar(&ui, &untagged, SongsView::Songs, &order, &none, true);
+        assert!(ui.get_page_meta_offered(), "the favorites, where the profile keeps them");
+
+        // A song found plays with the songs found, from itself.
+        let at = found[3] as usize;
+        let (songs, from) = songs_shown_from(&page.songs, &found, at).unwrap();
+        assert_eq!((songs.len(), from, songs[from].id.as_str()), (9, 3, page.songs[at].id.as_str()));
+        assert!(songs_shown_from(&page.songs, &found, 0).is_none(), "a song not shown");
+    }
+
+    /// Each view draws under the page's head and the pills its list bar (its order, its Filter and its Find
+    /// field), then its albums with the line of songs on no album, its artists' round cards, or its songs'
+    /// rows; its pills, Filter, chips, cards and line do what they say. With `NORI_DESKTOP_SHOTS` set, each
+    /// view and a filtered one are saved there.
+    #[test]
+    fn a_genres_views_draw_cards_or_rows() {
         use i_slint_backend_testing::ElementHandle;
         use nori_core::browse::SongsView;
         let rig = super::search_tests::rig(1280.0, 1500.0, false);
@@ -17994,63 +18228,103 @@ pub(crate) mod tests {
         let seen = heard.clone();
         ui.on_page_view_picked(move |at| seen.borrow_mut().push(format!("view {at}")));
         let seen = heard.clone();
-        ui.on_page_artists_opened(move || seen.borrow_mut().push("artists".into()));
-        let seen = heard.clone();
         ui.on_page_loose_opened(move || seen.borrow_mut().push("loose".into()));
+        let seen = heard.clone();
+        ui.on_page_meta_opened(move || seen.borrow_mut().push("filter".into()));
+        let seen = heard.clone();
+        ui.on_page_meta_removed(move |field| seen.borrow_mut().push(format!("off {field}")));
+        let seen = heard.clone();
+        ui.on_page_sort_chosen(move |at| seen.borrow_mut().push(format!("order {at}")));
         let seen = heard.clone();
         ui.on_open_album(move |c| seen.borrow_mut().push(format!("album {}", c.id)));
         let seen = heard.clone();
         ui.on_open_artist(move |c| seen.borrow_mut().push(format!("artist {}", c.id)));
-        let songs = genre_songs();
-        let groups = nori_core::pages::song_groups(&songs);
+        words::bind(ui.global::<crate::L10n>());
+        // Four covers two by two, as the app's mosaic draws them.
+        ui.on_pick_art(|ids, _| {
+            let mut px = SharedPixelBuffer::<Rgba8Pixel>::new(16, 16);
+            let quarters: Vec<Image> = ids.iter().take(4).map(|id| super::search_tests::fixture_art(&id)).collect();
+            for (i, quarter) in quarters.iter().enumerate() {
+                let colour = quarter.to_rgba8().map(|b| b.as_slice()[0]).unwrap_or_default();
+                for y in 0..8 {
+                    for x in 0..8 {
+                        px.make_mut_slice()[(y + 8 * (i / 2)) * 16 + x + 8 * (i % 2)] = colour;
+                    }
+                }
+            }
+            Image::from_rgba8(px)
+        });
+        let page = genre_page();
+        let prefs = nori_core::settings::StoredPrefs::default();
         ui.set_page_kind(PageLayout::List);
         ui.set_page_genre(true);
-        ui.set_page_title("Jazz".into());
-        ui.set_page_art("al-beta-1".into());
-        ui.set_page_caption(words::songs_caption(songs.len(), songs.iter().map(|s| s.duration as u64).sum()).into());
+        show_grouped_head(ui, "Jazz", &page);
+        assert_eq!(ui.get_page_covers().row_count(), 4, "four covers, two by two");
+        ui.set_page_art(page.groups.covers[0].as_str().into());
         ui.set_page_acts(ModelRc::new(VecModel::from(vec![0, 4])));
         ui.set_view(View::Page);
         // While it reads, left on its albums: the shape of them.
-        ui.set_sketch(ModelRc::new(VecModel::from(sketch_of(Some(nori_core::sketch::Reading::Grouped)))));
+        ui.set_sketch(ModelRc::new(VecModel::from(sketch_of(Some(nori_core::sketch::Reading::Albums)))));
         ui.set_loading(true);
         rig.shot("genre-reading");
         ui.set_loading(false);
-        show_song_groups(ui, &groups, SongsView::Albums);
-        rig.shot("genre-albums");
+        let show = |view, narrowed: &Narrowed, find: &str| {
+            let order = nori_core::grouped::grouped_order_saved(prefs.list_prefs.clone(), view);
+            show_grouped_bar(ui, &page, view, &order, narrowed, true);
+            let rows = grouped_rows(&page, view, &prefs, narrowed, find);
+            ui.set_page_cards(ModelRc::new(VecModel::from(grouped_cards(&page, view, &rows))));
+            ui.set_page_loose(if view == SongsView::Albums { page.groups.loose as i32 } else { 0 });
+            let songs: Vec<SongRow> = if view == SongsView::Songs { rows.iter().map(|&at| row(&page.songs[at as usize], at as usize, false)).collect() } else { Vec::new() };
+            ui.set_page_songs(ModelRc::new(VecModel::from(songs)));
+            ui.set_find_text(find.into());
+            ui.set_find_note(words::nothing_has(find).into());
+        };
         let made = |name: &str| ElementHandle::find_by_element_type_name(ui, name).count();
+
+        show(SongsView::Albums, &Narrowed::default(), "");
+        rig.shot("genre-albums");
         assert_eq!(made("SongLine"), 0, "no song row is made");
-        assert!(made("CardView") >= 8 + 5, "the albums and the artists: {}", made("CardView"));
+        assert_eq!(made("CardView"), 8, "the albums alone");
         assert!(middle(ui, "Songs without an album").is_some());
+        click(ui, "5 artists");
         click(ui, "39 songs");
-        click(ui, "Artists");
+        click(ui, "Filter");
         click(ui, "Songs without an album");
         click(ui, "Long Album");
-        assert_eq!(*heard.borrow(), ["view 1", "artists", "loose", "album long"]);
-        // The keys move in the shelf, then down into the albums.
+        choose_option(ui, "Artist", 2);
+        assert_eq!(*heard.borrow(), ["view 1", "view 2", "filter", "loose", "album long", "order 2"]);
+        // The keys move in the albums.
         heard.borrow_mut().clear();
         page_shortcuts(ui);
-        for key in [slint::platform::Key::DownArrow, slint::platform::Key::Return, slint::platform::Key::DownArrow, slint::platform::Key::Return] {
+        for key in [slint::platform::Key::DownArrow, slint::platform::Key::Return] {
             chord(ui, &[], key);
         }
-        assert_eq!(*heard.borrow(), ["artist ar-e2e", "album sung"]);
+        assert_eq!(*heard.borrow(), ["album alpha-1"], "Alpha Waves' first, by artist");
         crate::keyed::unchoose(ui);
 
-        show_song_groups(ui, &groups, SongsView::Songs);
-        ui.set_page_songs(ModelRc::new(VecModel::from(songs.iter().enumerate().map(|(i, s)| row(s, i, false)).collect::<Vec<_>>())));
-        rig.shot("genre-songs");
-        assert!(made("SongLine") > 0, "the songs listed");
-        assert!(middle(ui, "Songs without an album").is_none());
-
-        // The shelf's title opened: every artist, A–Z.
         heard.borrow_mut().clear();
-        let (lines, filter) = song_artist_lines(&groups.artists, "");
-        ui.set_song_artists(ModelRc::new(VecModel::from(lines)));
-        ui.set_song_artists_filter(filter);
-        ui.set_view(View::SongArtists);
-        rig.top.set_view(View::SongArtists);
+        show(SongsView::Artists, &Narrowed::default(), "");
         rig.shot("genre-artists");
-        assert!(middle(ui, "Filter").is_some(), "its Filter field");
+        assert_eq!((made("CardView"), made("SongLine")), (5, 0), "every artist, round");
+        assert!(middle(ui, "Songs without an album").is_none());
         click(ui, "Gamma Ray Trio");
         assert_eq!(*heard.borrow(), ["artist ar-gamma"]);
+
+        show(SongsView::Songs, &Narrowed::default(), "");
+        rig.shot("genre-songs");
+        assert!(made("SongLine") > 0, "the songs listed");
+        assert_eq!(made("CardView"), 0);
+        assert!(middle(ui, "Songs without an album").is_none());
+
+        // Narrowed: a chip for the filter on, which takes it off, and the Find field's words.
+        heard.borrow_mut().clear();
+        let calm = Narrowed { filter: LibraryFilter { mood: Some("Calm".into()), ..Default::default() }, ..Default::default() };
+        show(SongsView::Albums, &calm, "second");
+        rig.shot("genre-filtered");
+        assert_eq!(made("CardView"), 1, "Beta Band's Second Wind");
+        click(ui, "Calm");
+        assert_eq!(*heard.borrow(), ["off mood"]);
+        show(SongsView::Albums, &calm, "nothing like it");
+        assert!(middle(ui, &words::nothing_has("nothing like it")).is_some(), "says the Find field left nothing");
     }
 }
