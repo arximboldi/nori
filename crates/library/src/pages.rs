@@ -621,7 +621,7 @@ impl Starred {
     }
 }
 
-/// A genre's or a decade's songs as its Albums view shows them ([`crate::browse::SongsView::Albums`]).
+/// A genre's or a decade's songs as its Albums and Artists views show them ([`crate::browse::SongsView`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
 pub struct SongGroups {
@@ -633,6 +633,9 @@ pub struct SongGroups {
     pub loose: u32,
     /// How many songs there are in all.
     pub songs: u32,
+    /// The page's picture: the covers of up to four of its albums, those with the most of its songs first
+    /// ([`song_covers`]); a client draws four as a mosaic, fewer as the first alone.
+    pub covers: Vec<String>,
 }
 
 /// An artist of a page's songs, and how many of them are theirs.
@@ -656,14 +659,21 @@ pub fn song_groups(songs: &[Song]) -> SongGroups {
         .collect();
     // Stable: among artists with as many songs, the first to come stays first.
     artists.sort_by_key(|a| std::cmp::Reverse(a.songs));
-    SongGroups { albums, artists, loose: loose.len() as u32, songs: songs.len() as u32 }
+    let albums: Vec<Album> = albums;
+    let covers = song_covers(&albums).into_iter().filter_map(|i| albums[i].cover_art.clone()).collect();
+    SongGroups { albums, artists, loose: loose.len() as u32, songs: songs.len() as u32, covers }
 }
 
-/// A page's artists A–Z, for the list that shows them all (the shelf has the most songs first).
-#[cfg_attr(feature = "ffi", uniffi::export)]
-pub fn song_artists_by_name(mut artists: Vec<SongArtist>) -> Vec<SongArtist> {
-    artists.sort_by(|a, b| nori_db::natural_cmp(&a.artist.name, &b.artist.name));
-    artists
+/// Which of a page's `albums` (each counting the page's songs on it) make its picture: up to four with
+/// a cover, the most songs first (among as many, the first to come), no cover twice. The first is the
+/// genre's tile's too (`Core::genre_tiles`): the album with the most of its songs.
+pub fn song_covers(albums: &[Album]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..albums.len()).filter(|&i| albums[i].cover_art.is_some()).collect();
+    order.sort_by_key(|&i| std::cmp::Reverse(albums[i].song_count));
+    let mut seen = std::collections::HashSet::new();
+    order.retain(|&i| seen.insert(albums[i].cover_art.clone()));
+    order.truncate(4);
+    order
 }
 
 /// An album of a list of songs, and where its songs are in the list.
@@ -808,8 +818,9 @@ mod tests {
             "the most songs first, then as they came; none without a page to open",
         );
         assert_eq!(groups.artists[0].artist.album_count, Some(2));
-        let named: Vec<String> = song_artists_by_name(groups.artists.clone()).into_iter().map(|a| a.artist.id).collect();
-        assert_eq!(named, ["ar-blakey", "ar-coltrane", "ar-davis", "ar-davis"]);
+        assert_eq!(groups.covers, ["cv-2", "cv-5", "cv-1", "cv-7"], "the albums with the most songs first, then as they came");
+        let one = song_groups(&genre_songs()[..3]);
+        assert_eq!(one.covers, ["cv-2", "cv-1"], "fewer than four: the first is drawn alone");
     }
 
     #[test]

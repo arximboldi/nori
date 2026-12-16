@@ -8,7 +8,8 @@ use rusqlite::params;
 use std::sync::Arc;
 
 pub use nori_library::browse::*;
-use nori_library::pages::{song_groups, SongArtist, SongGroups};
+use nori_library::grouped::GroupedPage;
+use nori_library::pages::{song_covers, song_groups, SongArtist, SongGroups};
 
 /// The server read page `offset` of a home album shelf is ([`home_shelves`], [`home_row_page`]): the
 /// favourites' first page is the starred albums with this session's marks laid over them, every other page
@@ -108,8 +109,14 @@ impl Core {
         let sql = genre_covers_sql(&self.indexed_song_rows());
         let c = self.db.lock();
         let mut st = c.prepare_cached(&sql)?;
-        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        rows.map(|r| r.map(|(genre, cover)| (genre.to_ascii_lowercase(), cover))).collect::<rusqlite::Result<_>>().map_err(Into::into)
+        let rows = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))?;
+        let mut covers = std::collections::HashMap::new();
+        for row in rows {
+            if let (genre, Some(cover)) = row? {
+                covers.insert(genre.to_ascii_lowercase(), cover);
+            }
+        }
+        Ok(covers)
     }
 
     /// Sets what the app offers over this profile; its songs are measured only where the rules say.
@@ -265,7 +272,13 @@ impl Core {
 
     /// The cover `genre`'s tile shows, for its page; none without indexed songs of it.
     pub fn genre_cover(&self, genre: String) -> Result<Option<String>> {
-        let sql = format!("SELECT {GENRE_COVER} FROM items i WHERE {} AND kind={} AND {}", self.indexed_song_rows(), db::ItemKind::Song as i64, db::items::has_genre("?1"));
+        let per_album = format!(
+            "SELECT i.server AS sv, i.album_id AS a, count(*) AS n, max(i.cover_art) AS c FROM items i WHERE {} AND kind={} AND {} GROUP BY sv, a",
+            self.indexed_song_rows(),
+            db::ItemKind::Song as i64,
+            db::items::has_genre("?1"),
+        );
+        let sql = format!("SELECT {ALBUM_COVER}, max(n) FROM ({per_album}) {ALBUM_JOIN}");
         let cover = self.db.lock().prepare_cached(&sql)?.query_row([genre], |r| r.get(0))?;
         Ok(cover)
     }
@@ -301,28 +314,28 @@ impl Core {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
-    /// The decade from `start`'s songs by album and by artist ([`Core::song_groups`]), for its Albums view:
-    /// the songs stay here, a client that lists them reads a page of them at a time.
-    pub fn decade_groups(&self, start: u32) -> Result<SongGroups> {
-        Ok(self.song_groups(&self.decade_songs(start)?))
+    /// The decade from `start`'s page: its songs ([`Core::decade_songs`]) and how its views show them.
+    pub fn decade_grouped(&self, start: u32) -> Result<Arc<GroupedPage>> {
+        let songs = self.decade_songs(start)?;
+        Ok(Arc::new(self.grouped_page(songs)))
     }
 }
 
-/// A genre's songs, and how its Albums view shows them.
-#[derive(Debug, Clone, Default)]
-#[cfg_attr(feature = "ffi", derive(uniffi::Record))]
-pub struct GroupedSongs {
-    pub songs: Vec<crate::Song>,
-    pub groups: SongGroups,
-}
-
 impl Core {
+    /// The page of `songs` (a genre's, a decade's) and how its views show them ([`Core::song_groups`]).
+    pub fn grouped_page(&self, songs: Vec<crate::Song>) -> GroupedPage {
+        let groups = self.song_groups(&songs);
+        GroupedPage::of(songs, groups)
+    }
+
     /// `songs` by album and by artist (`pages::song_groups`), each album and artist the index keeps as it
     /// keeps it. An album's card opens its page, whose head shows what the card knew until its songs come:
     /// the songs of this page alone are not the album's count. An album the index lacks keeps what its
     /// songs say of it but its count and length, unknown (0).
     pub fn song_groups(&self, songs: &[crate::Song]) -> SongGroups {
         let mut groups = song_groups(songs);
+        // The picture's albums as the page's songs count them, before the index's counts stand in.
+        let pictured = song_covers(&groups.albums);
         let found = self.indexed_albums_of(&groups.albums).and_then(|albums| Ok((albums, self.indexed_artists_of(&groups.artists)?)));
         let (mut albums, mut artists) = found.unwrap_or_else(|e| {
             crate::alog::info(&format!("browse: songs grouped as they tell of their albums, the index unread: {e}"));
@@ -336,6 +349,13 @@ impl Core {
                 a.artist = kept;
             }
         }
+        // The album's own cover where the index keeps it: a song's may be a file with no picture.
+        groups.covers = pictured.into_iter().filter_map(|i| groups.albums[i].cover_art.clone()).fold(Vec::new(), |mut v, c| {
+            if !v.contains(&c) {
+                v.push(c);
+            }
+            v
+        });
         groups
     }
 
@@ -464,11 +484,10 @@ impl Client {
         }
     }
 
-    /// `genre`'s songs ([`Client::genre_songs`]) and how its Albums view shows them ([`Core::song_groups`]).
-    pub async fn genre_grouped(&self, genre: String) -> NetResult<GroupedSongs> {
+    /// `genre`'s page: its songs ([`Client::genre_songs`]) and how its views show them ([`Core::song_groups`]).
+    pub async fn genre_grouped(&self, genre: String) -> NetResult<Arc<GroupedPage>> {
         let songs = self.genre_songs(genre).await?;
-        let groups = self.core.song_groups(&songs);
-        Ok(GroupedSongs { songs, groups })
+        Ok(Arc::new(self.core.grouped_page(songs)))
     }
 }
 
@@ -723,70 +742,39 @@ fn albums_filtered_sql(rows: &str, sort: AlbumSort, reversed: bool, starred_only
     (sql, args)
 }
 
-const KNOWN_RELEASE_TYPES: [&str; 8] = ["Album", "EP", "Single", "Live", "Compilation", "Soundtrack", "Remix", "Other"];
 
-fn split_unique_tokens(rows: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for row in rows {
-        for part in row.split('\u{1e}') {
-            let trimmed = part.trim();
-            if !trimmed.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
-                out.push(trimmed.to_string());
-            }
-        }
-    }
-    out
+/*
+ * A genre's picture is the cover of its album with the most of its songs (`pages::song_covers`' first, so
+ * its tile shows what its page's picture starts with): that album's own cover where the index keeps the
+ * album, a cover of its songs where not. A song's cover alone could be a file with no picture, which a
+ * server answers with its placeholder. Its songs on no album count as one album. The queries count the
+ * songs per genre and album, then keep each genre's row with the most (SQLite's bare columns beside `max`).
+ */
+const ALBUM_COVER: &str = "coalesce(al.cover_art, c)";
+const ALBUM_JOIN: &str = "LEFT JOIN items al ON al.server=sv AND al.kind=1 AND al.id=a";
+
+/// The songs of each genre per album, `rows` the songs counted.
+fn genre_albums_sql(rows: &str, named: &str) -> String {
+    format!(
+        "SELECT genre_each.value AS g, i.server AS sv, i.album_id AS a, count(*) AS n, max(i.cover_art) AS c FROM items i, {}
+         WHERE {rows} AND kind={} AND {named} GROUP BY g COLLATE NOCASE, sv, a",
+        db::items::EACH_GENRE,
+        db::ItemKind::Song as i64
+    )
 }
-
-fn canonical_release_types(rows: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for raw in split_unique_tokens(rows) {
-        let canon = KNOWN_RELEASE_TYPES
-            .iter()
-            .find(|k| k.eq_ignore_ascii_case(&raw))
-            .map(|&k| k.to_string())
-            .unwrap_or_else(|| {
-                let mut c = raw.chars();
-                c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or(raw)
-            });
-        if !out.iter().any(|x| x.eq_ignore_ascii_case(&canon)) {
-            out.push(canon);
-        }
-    }
-    sort_release_types(&mut out);
-    out
-}
-
-fn sort_release_types(types: &mut [String]) {
-    types.sort_by(|a, b| {
-        let rank = |s: &str| KNOWN_RELEASE_TYPES.iter().position(|k| k.eq_ignore_ascii_case(s)).unwrap_or(usize::MAX);
-        rank(a).cmp(&rank(b)).then_with(|| db::natural_cmp(a, b))
-    });
-}
-
-/// [`Core::genre_tiles`]' query, limit ?1. The song kind written out, so the partial genre index (db.rs
-/// `items_genre`) serves the grouping.
-/// Which of a genre's songs' covers stands for it: one rule for its tile and its page.
-const GENRE_COVER: &str = "max(cover_art)";
 
 fn genres_sql(rows: &str) -> String {
     format!(
-        "SELECT genre_each.value AS g, count(*) AS n, {GENRE_COVER} FROM items i, {}
-         WHERE {rows} AND kind={} AND g <> '' GROUP BY g COLLATE NOCASE ORDER BY n DESC, g LIMIT ?1",
-        db::items::EACH_GENRE,
-        db::ItemKind::Song as i64
+        "SELECT g, sum(n) AS total, {ALBUM_COVER}, max(n) FROM ({}) {ALBUM_JOIN}
+         GROUP BY g COLLATE NOCASE ORDER BY total DESC, g LIMIT ?1",
+        genre_albums_sql(rows, "g <> ''"),
     )
 }
 
-/// [`Core::genre_covers`]' query: each genre with a cover. A song's `genre` is the first of its `genres`, so
+/// [`Core::genre_covers`]' query: each genre's cover. A song's `genre` is the first of its `genres`, so
 /// each genre's songs here are those `has_genre` finds.
 fn genre_covers_sql(rows: &str) -> String {
-    format!(
-        "SELECT genre_each.value AS g, {GENRE_COVER} AS cover FROM items i, {}
-         WHERE {rows} AND kind={} AND g IS NOT NULL GROUP BY g COLLATE NOCASE HAVING cover IS NOT NULL",
-        db::items::EACH_GENRE,
-        db::ItemKind::Song as i64
-    )
+    format!("SELECT g, {ALBUM_COVER}, max(n) FROM ({}) {ALBUM_JOIN} GROUP BY g COLLATE NOCASE", genre_albums_sql(rows, "g IS NOT NULL"))
 }
 
 /// The song kind written out, so the partial year index (db.rs `items_year`) serves the count.
@@ -1169,8 +1157,23 @@ pub(crate) mod tests {
         assert_eq!(albums, [("al-kind", "Kind of Blue", 5, 2700), ("al-lost", "Lost", 0, 0)], "the index's album; one it lacks, its count unknown");
         let artists: Vec<(&str, Option<&str>, u32)> = groups.artists.iter().map(|a| (a.artist.name.as_str(), a.artist.cover_art.as_deref(), a.songs)).collect();
         assert_eq!(artists, [("Miles Davis", Some("ar-miles-cover"), 3)], "the index's artist, with the genre's songs of theirs");
-        assert_eq!(core.decade_groups(1950).unwrap().albums.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["al-kind", "al-lost"], "a decade's");
+        assert_eq!(core.decade_grouped(1950).unwrap().groups.albums.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["al-kind", "al-lost"], "a decade's");
         assert_eq!(core.song_groups(&[]), Default::default());
+    }
+
+    /// A genre's tile and page show the cover of its album with the most of its songs, the album's own
+    /// where the index keeps it: a song's may be a file with no picture.
+    #[test]
+    fn a_genres_picture_is_its_biggest_albums_cover() {
+        let core = Core::new(String::new(), "t".into(), Default::default()).unwrap();
+        let songs = vec![song("s1", "A", "X", "Big", "Rock", 1990), song("s2", "B", "X", "Big", "Rock", 1990), song("s3", "C", "Y", "Small", "Rock", 1990), song("s4", "D", "Z", "", "Rock", 1990)];
+        let big = crate::Album { id: "al-big".into(), name: "Big".into(), cover_art: Some("big-cover".into()), song_count: 2, ..Default::default() };
+        db::index(&mut core.db.lock(), &[], &[big], &songs).unwrap();
+        assert_eq!(core.genre_tiles(10).unwrap()[0].cover_art.as_deref(), Some("big-cover"));
+        assert_eq!(core.genre_cover("rock".into()).unwrap().as_deref(), Some("big-cover"));
+        assert_eq!(core.genres_listed(vec![crate::Genre { name: "Rock".into(), song_count: 4, album_count: 2 }])[0].cover_art.as_deref(), Some("big-cover"));
+        let page = core.grouped_page(core.genre_songs_indexed("Rock".into()).unwrap());
+        assert_eq!(page.groups.covers, ["big-cover", "cv-s3"], "the page's picture starts where its tile's is");
     }
 
     #[test]

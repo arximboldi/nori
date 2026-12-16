@@ -474,6 +474,50 @@ pub fn album_sort_direction(sort: AlbumSort) -> SortDirection {
     }
 }
 
+const KNOWN_RELEASE_TYPES: [&str; 8] = ["Album", "EP", "Single", "Live", "Compilation", "Soundtrack", "Remix", "Other"];
+
+/// Each distinct value of `rows`' lists (record-separated), first spelling kept, case aside.
+pub fn split_unique_tokens(rows: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for row in rows {
+        for part in row.split('\u{1e}') {
+            let trimmed = part.trim();
+            if !trimmed.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(trimmed)) {
+                out.push(trimmed.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// The release types `rows` hold, spelled as the known ones are, in their order.
+pub fn canonical_release_types(rows: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw in split_unique_tokens(rows) {
+        let canon = KNOWN_RELEASE_TYPES
+            .iter()
+            .find(|k| k.eq_ignore_ascii_case(&raw))
+            .map(|&k| k.to_string())
+            .unwrap_or_else(|| {
+                let mut c = raw.chars();
+                c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or(raw)
+            });
+        if !out.iter().any(|x| x.eq_ignore_ascii_case(&canon)) {
+            out.push(canon);
+        }
+    }
+    sort_release_types(&mut out);
+    out
+}
+
+/// Release types in the known ones' order, then by name.
+pub fn sort_release_types(types: &mut [String]) {
+    types.sort_by(|a, b| {
+        let rank = |s: &str| KNOWN_RELEASE_TYPES.iter().position(|k| k.eq_ignore_ascii_case(s)).unwrap_or(usize::MAX);
+        rank(a).cmp(&rank(b)).then_with(|| nori_db::natural_cmp(a, b))
+    });
+}
+
 /// One entry of the list settings (`listPrefs`): which order a long list was left in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Record))]
@@ -624,17 +668,20 @@ pub fn library_sort_kept(sort: LibrarySort) -> ListPref {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "ffi", derive(uniffi::Enum))]
 pub enum SongsView {
-    /// Their albums, under a shelf of their artists ([`crate::pages::SongGroups`]).
+    /// Their albums ([`crate::pages::SongGroups`]).
     Albums,
+    /// Their artists, those with the most of the songs first.
+    Artists,
     Songs,
 }
 
 impl SongsView {
-    const ALL: [SongsView; 2] = [SongsView::Albums, SongsView::Songs];
+    const ALL: [SongsView; 3] = [SongsView::Albums, SongsView::Artists, SongsView::Songs];
 
     pub fn name(self) -> &'static str {
         match self {
             SongsView::Albums => "albums",
+            SongsView::Artists => "artists",
             SongsView::Songs => "songs",
         }
     }
@@ -644,11 +691,21 @@ impl SongsView {
     }
 }
 
-/// The views a page of songs grouped as `groups` offers, in their order: none when no song is on an
-/// album, the songs then being all there is to show.
+/// The views a page of songs grouped as `groups` offers, in their order: its albums and its artists where
+/// it has some, and its songs; none when it has neither, the songs then being all there is to show.
 #[cfg_attr(feature = "ffi", uniffi::export)]
 pub fn songs_views(groups: &crate::pages::SongGroups) -> Vec<SongsView> {
-    if groups.albums.is_empty() { Vec::new() } else { SongsView::ALL.to_vec() }
+    let mut views: Vec<SongsView> = Vec::new();
+    if !groups.albums.is_empty() {
+        views.push(SongsView::Albums);
+    }
+    if !groups.artists.is_empty() {
+        views.push(SongsView::Artists);
+    }
+    if !views.is_empty() {
+        views.push(SongsView::Songs);
+    }
+    views
 }
 
 /// The view pages of songs were left in, Albums the first time: what one sketches while it reads.
@@ -1706,10 +1763,15 @@ mod tests {
     fn a_page_of_songs_opens_on_albums_until_left_on_songs() {
         use crate::pages::SongGroups;
         use std::collections::HashMap;
-        let grouped = SongGroups { albums: vec![nori_model::Album::default()], ..SongGroups::default() };
+        let artist = crate::pages::SongArtist { artist: nori_model::Artist { id: "ar".into(), ..Default::default() }, songs: 3 };
+        let grouped = SongGroups { albums: vec![nori_model::Album::default()], artists: vec![artist.clone()], ..SongGroups::default() };
         let loose = SongGroups { loose: 3, ..SongGroups::default() };
-        assert_eq!(songs_views(&grouped), [SongsView::Albums, SongsView::Songs]);
-        assert_eq!(songs_views(&loose), [], "no album: the songs alone, no choice");
+        let unfiled = SongGroups { loose: 3, artists: vec![artist], ..SongGroups::default() };
+        assert_eq!(songs_views(&grouped), [SongsView::Albums, SongsView::Artists, SongsView::Songs]);
+        assert_eq!(songs_views(&unfiled), [SongsView::Artists, SongsView::Songs], "no album, but artists");
+        assert_eq!(songs_views(&loose), [], "neither: the songs alone, no choice");
+        assert_eq!(songs_view_shown(SongsView::Artists, &grouped), SongsView::Artists);
+        assert_eq!(SongsView::of_name(songs_view_kept(SongsView::Artists).value.as_str()), Some(SongsView::Artists));
         assert_eq!(songs_view_saved(HashMap::new()), SongsView::Albums, "albums the first time");
         let kept = songs_view_kept(SongsView::Songs);
         assert_eq!((kept.key.as_str(), kept.value.as_str()), ("songs.view", "songs"));
