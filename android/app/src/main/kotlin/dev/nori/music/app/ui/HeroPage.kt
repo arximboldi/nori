@@ -420,7 +420,7 @@ fun HeroPage(
  * page's dissolve and its soft edge run over all four at once, which is what makes them read as one picture.
  */
 @Composable
-private fun Mosaic(urls: List<String>, modifier: Modifier) {
+internal fun Mosaic(urls: List<String>, modifier: Modifier) {
     if (urls.size < 4) { Cover(urls.first(), 0.dp, modifier, radius = 0.dp); return }
     Column(modifier) {
         for (row in 0..1) Row(Modifier.weight(1f).fillMaxWidth()) {

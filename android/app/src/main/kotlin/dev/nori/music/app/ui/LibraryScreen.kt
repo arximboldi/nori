@@ -600,7 +600,7 @@ fun LibrarySectionScreen(section: LibrarySection, actions: ActionsViewModel) {
 
 /** The albums, as a grid of prints or, sorted by Artist, a shelf per artist, under their [AlbumBar]. */
 @Composable
-private fun Albums(vm: AlbumsViewModel, shuffle: () -> Unit) {
+internal fun Albums(vm: AlbumsViewModel, shuffle: (() -> Unit)?) {
     val albums by vm.albums.collectAsStateWithLifecycle()
     val sort by vm.sort.collectAsStateWithLifecycle()
     val none by vm.none.collectAsStateWithLifecycle()
@@ -710,7 +710,7 @@ private fun ArtistRows(vm: AlbumsViewModel, find: String) {
 }
 
 @Composable
-private fun Artists(vm: ArtistsViewModel = viewModel()) {
+internal fun Artists(vm: ArtistsViewModel = viewModel()) {
     val load by vm.artists.collectAsStateWithLifecycle()
     val sort by vm.sort.collectAsStateWithLifecycle()
     val reversed by vm.reversed.collectAsStateWithLifecycle()

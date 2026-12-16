@@ -1254,16 +1254,6 @@ class Say(private val r: Resources) {
         PlaylistSort.RECENT -> r.getString(R.string.sort_played)
     }
 
-    /** One of the orders of a genre's or a decade's view (`grouped::grouped_sorts`): the Library lists' words. */
-    fun groupedSort(s: dev.nori.music.ffi.library.GroupedSort): String = when (s) {
-        is dev.nori.music.ffi.library.GroupedSort.Album -> albumSort(s.sort)
-        is dev.nori.music.ffi.library.GroupedSort.Song -> songSort(s.name)
-        is dev.nori.music.ffi.library.GroupedSort.Artist -> when (s.sort) {
-            dev.nori.music.ffi.library.SongArtistSort.MOST_SONGS -> songs
-            dev.nori.music.ffi.library.SongArtistSort.BY_NAME -> name
-        }
-    }
-
     /** One of the genres list's orders (`browse::genre_sorts`). */
     fun genreSort(s: GenreSort): String = when (s) {
         GenreSort.SONGS -> songs

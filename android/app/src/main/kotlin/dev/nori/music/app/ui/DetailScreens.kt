@@ -75,8 +75,6 @@ internal fun SongListPage(
     headLabel: String = if (songs.isEmpty()) "" else say.listCaption(songs.size, songs.sumOf { it.duration.toLong() }),
     pageActions: @Composable RowScope.() -> Unit = {},
     coverUrl: String? = null, coverStandIns: List<String?> = emptyList(),
-    /** Up to four covers standing in for the page's own (`HeroPage`'s), where [coverUrl] is null. */
-    mosaic: List<String> = emptyList(),
     /** After Play, where an album's seal stands. */
     afterPlay: @Composable RowScope.() -> Unit = {},
     /** In [headLabel]'s place: the page's views (`SongsViewPills`). */
@@ -88,7 +86,6 @@ internal fun SongListPage(
         coverUrl = coverUrl,
         title = title,
         coverStandIns = coverStandIns,
-        mosaic = mosaic,
         onPlay = if (any) { { actions.play(songs, from = from) } } else null,
         onShuffle = if (any) { { actions.shuffle(songs, from) } } else null,
         queue = remember(from) { dev.nori.music.ffi.library.PageQueue(from) },
@@ -643,18 +640,18 @@ private fun PlaylistPage(
     }
 }
 
-/** A genre's page (`GroupedScreen`): after Play, keep its songs on the account as a playlist, as a mix's page does. */
+/** A genre's page (`ScopeScreen`): after Play, keep its songs on the account as a playlist, as a mix's page does. */
 @Composable
 fun GenreScreen(name: String, actions: ActionsViewModel, vm: GenreViewModel = viewModel()) {
     LaunchedEffect(name) { vm.open(name, source = null) }
-    GroupedScreen(name, rememberOrigin(OriginKind.GENRE, name), actions, vm) { songs ->
+    ScopeScreen(name, remember(name) { PageScope.Genre(name) }, rememberOrigin(OriginKind.GENRE, name), actions, vm) { songs ->
         if (LocalRules.current.playlists && songs.isNotEmpty()) GlyphButton(Iconoir.PlusCircle, say.saveAsPlaylist) { actions.saveAsPlaylist(name, songs) }
     }
 }
 
-/** A decade's page (`GroupedScreen`), from its first year. Its songs play as the Library's songs list's do. */
+/** A decade's page (`ScopeScreen`), from its first year. Its songs play as the Library's songs list's do. */
 @Composable
 fun DecadeScreen(start: Int, actions: ActionsViewModel, vm: dev.nori.music.app.vm.DecadeViewModel = viewModel()) {
     LaunchedEffect(start) { vm.open("$start", source = null) }
-    GroupedScreen(remember(start) { say.decade(start) }, rememberOrigin(OriginKind.SONGS, ""), actions, vm)
+    ScopeScreen(remember(start) { say.decade(start) }, remember(start) { PageScope.Decade(start) }, rememberOrigin(OriginKind.SONGS, ""), actions, vm)
 }
