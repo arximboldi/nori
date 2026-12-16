@@ -308,6 +308,12 @@ class Library(
 
     suspend fun songsByGenre(genre: String): List<Song> = withContext(Dispatchers.IO) { lifted { client.genreSongs(genre) } }
 
+    /** [genre]'s songs and how its Albums view shows them (the core's `genre_grouped`). */
+    suspend fun genreGrouped(genre: String): dev.nori.music.ffi.GroupedSongs = withContext(Dispatchers.IO) { lifted { client.genreGrouped(genre) } }
+
+    /** The decade from [start]'s songs by album and by artist, the songs left in the core (`decade_groups`). */
+    suspend fun decadeGroups(start: Int): dev.nori.music.ffi.library.SongGroups = withContext(Dispatchers.IO) { core.decadeGroups(start.toUInt()) }
+
 
     /** What carries the queue on past the song playing (see the core's autofill.rs); nothing on any failure. */
     suspend fun autofill(): dev.nori.music.ffi.Refill = withContext(Dispatchers.IO) { client.autofill() }

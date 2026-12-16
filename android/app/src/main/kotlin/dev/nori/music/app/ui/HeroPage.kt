@@ -112,6 +112,8 @@ fun HeroPage(
     headLabel: String = "",
     /** Bare glyphs at the right of the list head: download, add to queue, or a mix's refresh (`PageActionGlyphs`). */
     headActions: (@Composable RowScope.() -> Unit)? = null,
+    /** What stands in for [headLabel] at the list head's left: the views of a page of songs (`SongsViewPills`). */
+    headLead: (@Composable RowScope.() -> Unit)? = null,
     /**
      * Artwork of the page's own making, for a page with no cover to bleed (a mix): drawn as a tile in the
      * middle, below the status bar, the way Apple shows a made-for-you mix. Used only when [coverUrl] is null.
@@ -283,7 +285,7 @@ fun HeroPage(
                 Modifier.fillMaxWidth().padding(start = Space.tight, end = Space.tight, top = 2.dp),
                 Arrangement.Center, Alignment.CenterVertically,
             ) { actions() }
-            if (headLabel.isNotEmpty() || headActions != null) ListHead(headLabel, headActions)
+            if (headLabel.isNotEmpty() || headActions != null || headLead != null) ListHead(headLabel, headActions, lead = headLead)
             Spacer(Modifier.height(10.dp))
             }
         }
@@ -429,12 +431,17 @@ private fun Mosaic(urls: List<String>, modifier: Modifier) {
 
 /** The line over a page's songs: [label] quiet at the left, [actions] at the right, a hairline under. */
 @Composable
-internal fun ListHead(label: String, actions: (@Composable RowScope.() -> Unit)?, edge: androidx.compose.ui.unit.Dp = Space.gutter, actionsEnd: androidx.compose.ui.unit.Dp = Space.tight, hairlineEnd: androidx.compose.ui.unit.Dp = Space.gutter) {
+internal fun ListHead(
+    label: String, actions: (@Composable RowScope.() -> Unit)?, edge: androidx.compose.ui.unit.Dp = Space.gutter, actionsEnd: androidx.compose.ui.unit.Dp = Space.tight, hairlineEnd: androidx.compose.ui.unit.Dp = Space.gutter,
+    /** In [label]'s place. */
+    lead: (@Composable RowScope.() -> Unit)? = null,
+) {
     val look = LocalLook.current
     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = edge, end = actionsEnd), verticalAlignment = Alignment.CenterVertically) {
+            if (lead != null) Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) { lead() }
             // What the list holds fades in when the page's answer brings it, and from one count to the next.
-            androidx.compose.animation.Crossfade(label, Modifier.weight(1f), if (AppMotion.reduce) androidx.compose.animation.core.snap() else AppMotion.fadeIn(), label = "list head") { words ->
+            else androidx.compose.animation.Crossfade(label, Modifier.weight(1f), if (AppMotion.reduce) androidx.compose.animation.core.snap() else AppMotion.fadeIn(), label = "list head") { words ->
                 LookText(
                     words, { look.color(CoverLook.ON_VARIANT) }, Modifier.fillMaxWidth(),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), maxLines = 1, overflow = TextOverflow.Ellipsis,

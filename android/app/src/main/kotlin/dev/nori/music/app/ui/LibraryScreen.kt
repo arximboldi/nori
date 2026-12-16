@@ -374,11 +374,11 @@ private fun FilterSheet(
     }
 }
 
-private val BAR_TEXT @Composable get() = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium)
+internal val BAR_TEXT @Composable get() = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium)
 
 /** A pill of a [ListBar], a [Chip]'s size: raised while [raised] (the order, a filter that is on), quiet words otherwise. */
 @Composable
-private fun BarPill(raised: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+internal fun BarPill(raised: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
     val scheme = MaterialTheme.colorScheme
     CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
         Surface(
@@ -781,7 +781,11 @@ fun SongsScreen(actions: ActionsViewModel, decade: Int?, shuffle: (() -> Unit)? 
     var find by rememberSaveable { mutableStateOf("") }
     val filtered = chips.isNotEmpty() || find.isNotBlank()
     Column {
-        if (decade != null) SectionTitle(remember(decade) { say.decade(decade) })
+        if (decade != null) {
+            SectionTitle(remember(decade) { say.decade(decade) })
+            // Its albums under its artists, or the songs list below, as the page of songs was left.
+            if (DecadeAlbums(decade)) return@Column
+        }
         if (indexed) ListBar(
             remember { SongSort.entries.map { say.songSort(it.name) } }, sort.ordinal, dev.nori.music.ffi.library.sortWay(dev.nori.music.ffi.library.songSortDirection(sort.name), reversed), { vm.pick(SongSort.entries[it]) },
             shuffle.takeIf { rules.account },
@@ -805,6 +809,38 @@ fun SongsScreen(actions: ActionsViewModel, decade: Int?, shuffle: (() -> Unit)? 
             }
         }
     }
+}
+
+/**
+ * A decade's views under its title (`SongsViewPills`), and its Albums view when that is the one shown:
+ * true then, the songs list under it not drawn. Until its albums are read, what the view left last sketches.
+ */
+@Composable
+private fun DecadeAlbums(decade: Int, vm: dev.nori.music.app.vm.DecadeViewModel = viewModel(key = "decade-$decade")): Boolean {
+    LaunchedEffect(decade) { vm.open("$decade", source = null) }
+    val load by vm.ui.collectAsStateWithLifecycle()
+    val saved by vm.songsView.collectAsStateWithLifecycle()
+    val nav = LocalNav.current
+    val groups = (load as? Load.Ready)?.data
+    val views = remember(groups) { groups?.let { dev.nori.music.ffi.library.songsViews(it) }.orEmpty() }
+    val shown = remember(saved, groups) { groups?.let { dev.nori.music.ffi.library.songsViewShown(saved, it) } ?: saved }
+    if (groups != null && views.isNotEmpty()) Row(Modifier.padding(horizontal = Space.gutter).padding(bottom = LIST_GAP)) { SongsViewPills(views, shown, groups, vm::pickSongsView) }
+    if (shown != dev.nori.music.ffi.library.SongsView.ALBUMS) return false
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.GROUPED) }) { grouped ->
+        val scroll = rememberLazyListState()
+        LazyColumn(Modifier.remoteRestores().fadesUnderTitle(scroll), scroll, contentPadding = PaddingValues(bottom = LocalChromeInset.current)) {
+            songGroupItems(grouped, vm::cover, onArtists = { nav.decadeArtists(decade) }, onLoose = { vm.pickSongsView(dev.nori.music.ffi.library.SongsView.SONGS) })
+        }
+    }
+    return true
+}
+
+/** Every artist of a decade's songs, its artists' shelf opened. */
+@Composable
+fun DecadeArtistsScreen(decade: Int, vm: dev.nori.music.app.vm.DecadeViewModel = viewModel(key = "decade-$decade")) {
+    LaunchedEffect(decade) { vm.open("$decade", source = null) }
+    val load by vm.ui.collectAsStateWithLifecycle()
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ARTISTS) }) { groups -> SongArtistsList(groups.artists) { vm.cover(it, CoverSize.ROW) } }
 }
 
 @Composable

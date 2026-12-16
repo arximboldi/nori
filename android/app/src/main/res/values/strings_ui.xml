@@ -123,6 +123,8 @@
     <string name="albums">Albums</string>
     <string name="artists">Artists</string>
     <string name="songs">Songs</string>
+    <!-- A genre's or a decade's Albums view: the row that shows its songs on no album. -->
+    <string name="songs_without_album">Songs without an album</string>
     <string name="playlists">Playlists</string>
     <string name="smart">Smart</string>
     <string name="history">History</string>

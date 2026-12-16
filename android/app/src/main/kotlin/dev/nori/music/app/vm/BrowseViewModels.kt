@@ -906,11 +906,37 @@ class DownloadedPlaylistViewModel(app: Application) : PlaylistViewModel(app) {
         .flatMapLatest { saved -> saved?.let { flowOf(it) } ?: super.loadPlaylist(id, at) }
 }
 
-/** A genre's songs, and the cover its tile in search shows. */
-class GenrePage(val songs: List<Song>, val coverArt: String?)
+/** A genre's songs, the cover its tile in search shows, and how its Albums view shows the songs. */
+class GenrePage(val songs: List<Song>, val coverArt: String?, val groups: dev.nori.music.ffi.library.SongGroups)
 
-class GenreViewModel(app: Application) : DetailViewModel<GenrePage>(app) {
-    override fun load(id: String, source: String?) = flow { emit(GenrePage(nori.library.songsByGenre(id), runCatching { nori.library.genreCover(id) }.getOrNull())) }
+class GenreViewModel(app: Application) : DetailViewModel<GenrePage>(app), SongsViewChoice by SongsViewKept(app) {
+    override fun load(id: String, source: String?) = flow {
+        val read = nori.library.genreGrouped(id)
+        emit(GenrePage(read.songs, runCatching { nori.library.genreCover(id) }.getOrNull(), read.groups))
+    }
+}
+
+/** A decade's songs by album and by artist, for its Albums view; its songs list reads its own pages ([SongsViewModel]). */
+class DecadeViewModel(app: Application) : DetailViewModel<dev.nori.music.ffi.library.SongGroups>(app), SongsViewChoice by SongsViewKept(app) {
+    override fun load(id: String, source: String?) = flow { emit(nori.library.decadeGroups(id.toInt())) }
+}
+
+/** The view a genre's or a decade's page shows, Albums or Songs: one choice for both, kept as it was left. */
+interface SongsViewChoice {
+    /** The view pages of songs were left in (the core's `songs_view_saved`); a page shows it where it offers it (`songs_view_shown`). */
+    val songsView: StateFlow<dev.nori.music.ffi.library.SongsView>
+    fun pickSongsView(view: dev.nori.music.ffi.library.SongsView)
+}
+
+class SongsViewKept(app: Application) : SongsViewChoice {
+    private val nori = dev.nori.music.Nori.get(app)
+    private val view = MutableStateFlow(dev.nori.music.ffi.library.songsViewSaved(nori.settings.value.listPrefs))
+    override val songsView: StateFlow<dev.nori.music.ffi.library.SongsView> = view
+    override fun pickSongsView(view: dev.nori.music.ffi.library.SongsView) {
+        this.view.value = view
+        val kept = dev.nori.music.ffi.library.songsViewKept(view)
+        nori.settings.update { it.copy(listPrefs = it.listPrefs + (kept.key to kept.value)) }
+    }
 }
 
 /** The orders of the "all songs" list; what each sorts on is the core's (`song_sorts`), its name Say's. */

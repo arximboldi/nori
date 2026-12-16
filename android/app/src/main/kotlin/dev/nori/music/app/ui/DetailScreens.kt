@@ -49,6 +49,7 @@ import dev.nori.music.ffi.library.PageAction
 import dev.nori.music.ffi.library.PageKind
 import dev.nori.music.ffi.model.Artist
 import dev.nori.music.ffi.library.PlaylistDetail
+import dev.nori.music.ffi.library.SongsView
 import dev.nori.music.ffi.model.OriginKind
 import dev.nori.music.ffi.model.PageOrigin
 import dev.nori.music.ffi.model.Song
@@ -77,6 +78,8 @@ internal fun SongListPage(
     coverUrl: String? = null, coverStandIns: List<String?> = emptyList(),
     /** After Play, where an album's seal stands. */
     afterPlay: @Composable RowScope.() -> Unit = {},
+    /** In [headLabel]'s place: the page's views (`SongsViewPills`). */
+    headLead: (@Composable RowScope.() -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     val any = songs.isNotEmpty()
@@ -93,6 +96,7 @@ internal fun SongListPage(
             PageActionGlyphs(PageKind.Album, songs, done, actions)
             pageActions()
         },
+        headLead = headLead,
         content = content,
     )
 }
@@ -637,22 +641,38 @@ private fun PlaylistPage(
     }
 }
 
+/** A genre's page: its albums under its artists, or its songs, as the page of songs was left (`SongsViewPills`). */
 @Composable
 fun GenreScreen(name: String, actions: ActionsViewModel, vm: GenreViewModel = viewModel()) {
     LaunchedEffect(name) { vm.open(name, source = null) }
     val load by vm.ui.collectAsStateWithLifecycle()
+    val saved by vm.songsView.collectAsStateWithLifecycle()
     val list = rememberSongListState(actions)
     val from = rememberOrigin(OriginKind.GENRE, name)
-    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.MIX) }) { page ->
+    val nav = LocalNav.current
+    val reading = if (saved == SongsView.ALBUMS) dev.nori.music.ffi.library.Reading.GROUPED else dev.nori.music.ffi.library.Reading.MIX
+    LoadBox(load, sketch = { PageSketch(reading) }) { page ->
         val whole = rememberPageWhole(page.songs, list.downloaded)
         val sealed = rememberSealed(page.songs, actions)
+        val views = remember(page.groups) { dev.nori.music.ffi.library.songsViews(page.groups) }
+        val shown = remember(saved, page.groups) { dev.nori.music.ffi.library.songsViewShown(saved, page.groups) }
         SongListPage(
             name, page.songs, list.downloaded, from, actions,
             coverUrl = vm.cover(page.coverArt, CoverSize.FULL), coverStandIns = vm.coverStandIns(page.coverArt, CoverSize.FULL),
             // As a mix's page has it: keep the genre's songs on the account as a playlist.
             afterPlay = { if (LocalRules.current.playlists && page.songs.isNotEmpty()) GlyphButton(Iconoir.PlusCircle, say.saveAsPlaylist) { actions.saveAsPlaylist(name, page.songs) } },
+            headLead = if (views.isEmpty()) null else { { SongsViewPills(views, shown, page.groups, vm::pickSongsView) } },
         ) {
-            songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = from, pageWhole = whole)
+            if (shown == SongsView.ALBUMS) songGroupItems(page.groups, vm::cover, onArtists = { nav.genreArtists(name) }, onLoose = { vm.pickSongsView(SongsView.SONGS) })
+            else songRows(sealed, actions, list, cover = { vm.cover(it.coverArt, CoverSize.ROW) }, from = from, pageWhole = whole)
         }
     }
+}
+
+/** Every artist of a genre's songs, its artists' shelf opened ([songGroupItems]). */
+@Composable
+fun GenreArtistsScreen(name: String, vm: GenreViewModel = viewModel()) {
+    LaunchedEffect(name) { vm.open(name, source = null) }
+    val load by vm.ui.collectAsStateWithLifecycle()
+    LoadBox(load, sketch = { PageSketch(dev.nori.music.ffi.library.Reading.ARTISTS) }) { page -> SongArtistsList(page.groups.artists) { vm.cover(it, CoverSize.ROW) } }
 }

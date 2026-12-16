@@ -246,6 +246,7 @@ class Say(private val r: Resources) {
     val albums: String = r.getString(R.string.albums)
     val artists: String = r.getString(R.string.artists)
     val songs: String = r.getString(R.string.songs)
+    val songsWithoutAlbum: String = r.getString(R.string.songs_without_album)
     val playlists: String = r.getString(R.string.playlists)
     val smart: String = r.getString(R.string.smart)
     val history: String = r.getString(R.string.history)

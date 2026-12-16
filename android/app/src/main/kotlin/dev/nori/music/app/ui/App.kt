@@ -165,7 +165,11 @@ class Nav(private val c: NavHostController, private val sheet: PlayerSheet, priv
         go("playlist/${Uri.encode(id)}".also { route -> hint?.let { kept[route] = dev.nori.music.ffi.playlistAt(it) } })
     }
     fun genre(name: String) = go("genre/${Uri.encode(name)}")
+    /** Every artist of genre [name]'s songs: its artists' shelf in full. */
+    fun genreArtists(name: String) = go("genre/${Uri.encode(name)}/artists")
     fun decade(year: Int) = go("decade/$year")
+    /** Every artist of the decade from [year]'s songs: its artists' shelf in full. */
+    fun decadeArtists(year: Int) = go("decade/$year/artists")
     fun folder(id: String, source: String? = null) {
         go("folder/${Uri.encode(id)}".also { sources[it] = source })
     }
@@ -690,6 +694,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     page("playlist/{id}", inset = false) { PlaylistScreen(it.arguments!!.getString("id")!!, actions) }
                     page("mix/{id}", inset = false) { MixScreen(it.arguments!!.getString("id")!!, actions) }
                     page("genre/{id}", inset = false) { GenreScreen(it.arguments!!.getString("id")!!, actions) }
+                    page("genre/{id}/artists") { GenreArtistsScreen(it.arguments!!.getString("id")!!) }
                     page("folder/{id}") {
                         val id = it.arguments!!.getString("id")!!
                         FolderScreen(id, LocalNav.current.sourceOf("folder/${Uri.encode(id)}"), actions)
@@ -702,6 +707,7 @@ fun App(launchRoute: androidx.compose.runtime.MutableState<dev.nori.music.app.La
                     page("downloads") { DownloadsScreen(actions) }
                     page("import") { ImportScreen(LocalNav.current.importAsked, actions) }
                     page("decade/{year}") { SongsScreen(actions, it.arguments!!.getString("year")!!.toInt()) }
+                    page("decade/{year}/artists") { DecadeArtistsScreen(it.arguments!!.getString("year")!!.toInt()) }
                 }
                 // A newer release, and its download and install once asked for; under the player, so the
                 // player covers it. See UpdateBanner.
