@@ -1,9 +1,9 @@
 <script lang="ts">
-  // A genre's songs, by album, by artist or as songs (SongGroupsPage).
-  import SongGroupsPage from "../ui/SongGroupsPage.svelte";
+  // A genre's page: its albums, artists or songs (ScopePage).
+  import ScopePage from "../ui/ScopePage.svelte";
 
   let { name }: { name: string } = $props();
   const asks = () => ({ kind: "genre", name });
 </script>
 
-<SongGroupsPage top="genre" title={name} {asks} kind="Genre" id={name} />
+<ScopePage top="genre" title={name} {asks} kind="Genre" id={name} />

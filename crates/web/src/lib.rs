@@ -139,23 +139,10 @@ pub struct Nori {
     offered: std::cell::RefCell<nori_core::offer::Offered>,
     /// Each album grid's pages, by the grid's number; the oldest fall off.
     grids: std::cell::RefCell<std::collections::VecDeque<(u32, nori_core::paged::Paged<u32>)>>,
-    /// The genre and decade pages shown (`grouped_read`).
-    grouped: std::cell::RefCell<HeldPages>,
-}
-
-/// Each genre's or decade's page shown, by its number, until it is closed; the oldest fall off.
-#[derive(Default)]
-struct HeldPages {
-    /// The last number given.
-    last: u32,
-    held: std::collections::VecDeque<(u32, Arc<nori_core::grouped::GroupedPage>)>,
 }
 
 /// Album grids whose pages are kept.
 const KEPT_GRIDS: usize = 8;
-
-/// Genre and decade pages held at once: the one shown, and those a quick Back and forth left behind.
-const KEPT_GROUPED: usize = 4;
 
 #[wasm_bindgen]
 impl Nori {
@@ -197,7 +184,6 @@ impl Nori {
             welcome: Default::default(),
             offered: Default::default(),
             grids: Default::default(),
-            grouped: Default::default(),
         })
     }
 
@@ -916,11 +902,14 @@ impl Nori {
     /// The next page of album grid `list` in `sort`'s order (with `favorites`, the starred albums, whole, or
     /// narrowed by `filter_json`): `{ albums, more }`, or null when none is to be read (one on its way, or the
     /// last in). `first` reads the grid from its first page again. A page that failed is read again with the next call.
-    pub async fn album_page(&self, list: u32, sort: String, favorites: bool, first: bool, filter_json: Option<String>, reversed: bool) -> Result<String, JsValue> {
+    /// `scope_json`: the genre or the decade a page's grid is locked to (`browse::scoped`).
+    #[allow(clippy::too_many_arguments, reason = "each part of the grid's ask, as the page passes it")]
+    pub async fn album_page(&self, list: u32, sort: String, favorites: bool, first: bool, filter_json: Option<String>, reversed: bool, scope_json: Option<String>) -> Result<String, JsValue> {
         let client = self.client().ok_or_else(|| error("not signed in"))?;
-        let filter: nori_core::browse::LibraryFilter = match filter_json.as_deref().map(str::trim) {
-            Some(s) if !s.is_empty() => serde_json::from_str(s).map_err(|e| error(e.to_string()))?,
-            _ => Default::default(),
+        let filter = library_filter(filter_json)?.unwrap_or_default();
+        let filter = match library_filter(scope_json)? {
+            Some(scope) => nori_core::browse::scoped(scope, filter),
+            None => filter,
         };
         let offset = {
             let mut grids = self.grids.borrow_mut();
@@ -1184,10 +1173,12 @@ impl Nori {
         Ok(json!({ "names": sorts.iter().map(|s| s.name()).collect::<Vec<_>>(), "name": order.sort.name(), "reversed": order.reversed, "way": way }).to_string())
     }
 
-    /// Metadata filter values available in the offline index for Albums (`albums`) or Songs (`!albums`).
-    pub fn library_facets(&self, albums: bool) -> Result<String, JsValue> {
+    /// Metadata filter values available in the offline index for Albums (`albums`) or Songs (`!albums`); in
+    /// `scope_json`, a genre's or a decade's page's (`Core::library_facets_in`).
+    pub fn library_facets(&self, albums: bool, scope_json: Option<String>) -> Result<String, JsValue> {
+        let scope = library_filter(scope_json)?.unwrap_or_default();
         let facets = match self.client().filter(|_| self.rules().indexed) {
-            Some(c) => c.core().library_facets(albums).map_err(|e| error(e.to_string()))?,
+            Some(c) => c.core().library_facets_in(albums, scope).map_err(|e| error(e.to_string()))?,
             None => Default::default(),
         };
         serde_json::to_string(&facets).map_err(|e| error(e.to_string()))
@@ -1320,102 +1311,33 @@ impl Nori {
         Ok(json!({ "name": sort.name(), "reversed": reversed, "way": way, "all": all }).to_string())
     }
 
-    /// The view genre and decade pages were left in (`browse::songs_view_saved`: `albums` the first time,
-    /// `artists` or `songs`); with `pick`, that view, kept for the next time (`browse::songs_view_kept`). A
-    /// page shows it where its read offers it (`views`), as `browse::songs_view_shown`, else its songs.
-    pub fn songs_view(&self, pick: Option<String>) -> Result<String, JsValue> {
-        use nori_core::browse::{songs_view_kept, songs_view_saved};
-        let mut prefs = self.app.settings.current().unwrap_or_default();
-        if let Some(name) = pick {
-            let view = songs_view(&name)?;
-            let kept = songs_view_kept(view);
-            prefs.list_prefs.insert(kept.key, kept.value);
-            self.app.settings.put(prefs);
-            return Ok(view.name().into());
-        }
-        Ok(songs_view_saved(prefs.list_prefs).name().into())
-    }
-
-    /// Reads a genre's or a decade's page (`{ kind: "genre", name }`, `{ kind: "decade", start }`) and holds it
-    /// for its views' rows ([`Self::grouped_rows`]) until [`Self::grouped_close`]: its JSON (`pages::grouped`)
-    /// with `page`, the number it is held by.
-    pub async fn grouped_read(&self, ask: String) -> Result<String, JsValue> {
-        let client = self.client().ok_or_else(|| error("not signed in"))?;
-        let page = pages::grouped_page(&client, &ask).await?;
-        let mut v = pages::grouped(client.core(), &page);
-        let mut pages = self.grouped.borrow_mut();
-        pages.last += 1;
-        let number = pages.last;
-        pages.held.push_back((number, page));
-        while pages.held.len() > KEPT_GROUPED {
-            pages.held.pop_front();
-        }
-        v["page"] = number.into();
-        Ok(v.to_string())
-    }
-
-    /// The page held by `page` no longer shows.
-    pub fn grouped_close(&self, page: u32) {
-        self.grouped.borrow_mut().held.retain(|(n, _)| *n != page);
-    }
-
-    fn grouped_held(&self, page: u32) -> Option<Arc<nori_core::grouped::GroupedPage>> {
-        self.grouped.borrow().held.iter().find(|(n, _)| *n == page).map(|(_, p)| p.clone())
-    }
-
-    /// The rows view `view` of held page `page` shows (`GroupedPage::rows`), for `ask` (JSON: `{ sort,
-    /// reversed, favorites, filter, find }`, `sort` by name as [`Self::grouped_order`] gives it): places in
-    /// its `songs`, `albums` or `artists`. Null once the page is no longer held (a new worker): read it again.
-    pub fn grouped_rows(&self, page: u32, view: String, ask: String) -> Result<String, JsValue> {
+    /// The views a genre's or a decade's page holding `summary` (JSON, `{ albums, artists, songs }` as its read
+    /// gives it) offers (`browse::songs_views`; none: its songs alone), and the one it shows
+    /// (`browse::songs_view_shown`): the one left on any such page, else its songs. With `pick`, that one,
+    /// kept for the next time (`browse::songs_view_kept`). `{ views, shown }`.
+    pub fn songs_view(&self, summary: String, pick: Option<String>) -> Result<String, JsValue> {
+        use nori_core::browse::{songs_view_kept, songs_view_saved, songs_view_shown, songs_views, ScopeSummary};
         #[derive(serde::Deserialize)]
-        struct Asked {
-            sort: String,
-            #[serde(default)]
-            reversed: bool,
-            #[serde(default)]
-            favorites: bool,
-            #[serde(default)]
-            filter: nori_core::browse::LibraryFilter,
-            #[serde(default)]
-            find: String,
+        struct Counts {
+            albums: u32,
+            artists: u32,
+            songs: u32,
         }
-        let Some(held) = self.grouped_held(page) else { return Ok("null".into()) };
-        let view = songs_view(&view)?;
-        let a: Asked = serde_json::from_str(&ask).map_err(error)?;
-        let sort = grouped_sort(view, &a.sort)?;
-        let ask = nori_core::grouped::GroupedAsk { order: nori_core::grouped::GroupedOrder { sort, reversed: a.reversed }, favorites: a.favorites, filter: a.filter, find: a.find };
-        Ok(Value::from(held.rows(view, ask)).to_string())
-    }
-
-    /// What view `view` of held page `page` offers to filter by (`GroupedPage::facets`), as `library_facets`
-    /// says the Library's; null once the page is no longer held.
-    pub fn grouped_facets(&self, page: u32, view: String) -> Result<String, JsValue> {
-        let Some(held) = self.grouped_held(page) else { return Ok("null".into()) };
-        serde_json::to_string(&held.facets(songs_view(&view)?)).map_err(|e| error(e.to_string()))
-    }
-
-    /// The order view `view` of genre and decade pages was left in (`grouped::grouped_order_saved`); with
-    /// `pick`, the order after it is picked (`grouped_order_picked`: the same one turns around), kept for
-    /// the next time (`grouped_order_kept`): `{ name, reversed, way, all }`, as [`Self::collection_order`].
-    pub fn grouped_order(&self, view: String, pick: Option<String>) -> Result<String, JsValue> {
-        use nori_core::grouped::{grouped_order_kept, grouped_order_picked, grouped_order_saved, grouped_order_way, grouped_sorts};
-        let view = songs_view(&view)?;
+        let Counts { albums, artists, songs } = serde_json::from_str(&summary).map_err(error)?;
+        let summary = ScopeSummary { albums, artists, songs, covers: Vec::new() };
         let mut prefs = self.app.settings.current().unwrap_or_default();
-        let mut order = grouped_order_saved(prefs.list_prefs.clone(), view);
-        if let Some(name) = pick {
-            order = grouped_order_picked(order, grouped_sort(view, &name)?);
-            for kept in grouped_order_kept(view, &order) {
+        let saved = match pick {
+            Some(name) => {
+                let view = songs_view(&name)?;
+                let kept = songs_view_kept(view);
                 prefs.list_prefs.insert(kept.key, kept.value);
+                self.app.settings.put(prefs);
+                view
             }
-            self.app.settings.put(prefs);
-        }
-        let way = match grouped_order_way(&order) {
-            nori_core::browse::SortDirection::Ascending => "up",
-            nori_core::browse::SortDirection::Descending => "down",
-            nori_core::browse::SortDirection::Shuffled => "",
+            None => songs_view_saved(prefs.list_prefs),
         };
-        let all: Vec<String> = grouped_sorts(view).iter().map(grouped_sort_name).collect();
-        Ok(json!({ "name": grouped_sort_name(&order.sort), "reversed": order.reversed, "way": way, "all": all }).to_string())
+        let views: Vec<&str> = songs_views(&summary).iter().map(|v| v.name()).collect();
+        Ok(json!({ "views": views, "shown": songs_view_shown(saved, &summary).name() }).to_string())
     }
 
     /// Whether a filter's value picker of `labels` offers a search (`browse::filter_search_offered`), and the
@@ -1958,26 +1880,17 @@ fn place(to: &str) -> Result<nori_core::settings::ProfilePlace, JsValue> {
     })
 }
 
-/// A genre's or a decade's view by name (`browse::SongsView`).
-fn songs_view(name: &str) -> Result<nori_core::browse::SongsView, JsValue> {
-    nori_core::browse::SongsView::of_name(name).ok_or_else(|| error(format!("no songs view {name}")))
-}
-
-/// An order of a genre's or a decade's view by the name the page shows it by: an album order's, `songs` or
-/// `name` for the artists' (as the Genres list names its own), a song order's.
-fn grouped_sort_name(sort: &nori_core::grouped::GroupedSort) -> String {
-    use nori_core::grouped::{GroupedSort, SongArtistSort};
-    match sort {
-        GroupedSort::Album { sort } => sort.name().into(),
-        GroupedSort::Artist { sort: SongArtistSort::MostSongs } => "songs".into(),
-        GroupedSort::Artist { sort: SongArtistSort::ByName } => "name".into(),
-        GroupedSort::Song { name } => name.clone(),
+/// A library filter as a page sends it (JSON, `browse::LibraryFilter`); None when it sends none.
+fn library_filter(json: Option<String>) -> Result<Option<nori_core::browse::LibraryFilter>, JsValue> {
+    match json.as_deref().map(str::trim) {
+        Some(s) if !s.is_empty() => serde_json::from_str(s).map(Some).map_err(|e| error(e.to_string())),
+        _ => Ok(None),
     }
 }
 
-/// The order `view` offers named `name` ([`grouped_sort_name`]).
-fn grouped_sort(view: nori_core::browse::SongsView, name: &str) -> Result<nori_core::grouped::GroupedSort, JsValue> {
-    nori_core::grouped::grouped_sorts(view).into_iter().find(|s| grouped_sort_name(s) == name).ok_or_else(|| error(format!("no {} order {name}", view.name())))
+/// A genre's or a decade's view by name (`browse::SongsView`).
+fn songs_view(name: &str) -> Result<nori_core::browse::SongsView, JsValue> {
+    nori_core::browse::SongsView::of_name(name).ok_or_else(|| error(format!("no songs view {name}")))
 }
 
 /// A `sketch::Reading` by name.

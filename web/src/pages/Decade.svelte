@@ -1,10 +1,10 @@
 <script lang="ts">
-  // A decade's songs (the core's `decade_songs`, by year), by album, by artist or as songs (SongGroupsPage).
+  // A decade's page: its albums, artists or songs (ScopePage).
   import { W } from "../words";
-  import SongGroupsPage from "../ui/SongGroupsPage.svelte";
+  import ScopePage from "../ui/ScopePage.svelte";
 
   let { start }: { start: number } = $props();
   const asks = () => ({ kind: "decade", start });
 </script>
 
-<SongGroupsPage top="decade" title={W.decade(start)} {asks} kind="Songs" id="" />
+<ScopePage top="decade" title={W.decade(start)} {asks} kind="Songs" id="" />

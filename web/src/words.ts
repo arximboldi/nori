@@ -159,8 +159,6 @@ export const W = localized({
   artists: "Artists",
   albums: "Albums",
   songs: "Songs",
-  /** A genre's or a decade's Albums view: the row that shows its songs on no album. */
-  songsWithoutAlbum: "Songs without an album",
   favorites: "Favorites",
   playlists: "Playlists",
   myPlaylists: "My playlists",
@@ -263,12 +261,10 @@ export const W = localized({
   notCompilations: "Not compilations",
   nothingMatchesFilter: "Nothing matches these filters",
   nothingMatches: (q: string) => tf("Nothing matches \"%1$s\"", q),
-  /** The album grid's orders, by the server's names (`album_sorts`); a genre's albums by artist without
-   * the shelves (`grouped_sorts`). */
+  /** The album grid's orders, by the server's names (`album_sorts`). */
   albumSorts: {
     alphabeticalByName: "Title",
     artistRows: "Artist",
-    alphabeticalByArtist: "Artist",
     byYear: "Year",
     newest: "Added",
     frequent: "Most played",

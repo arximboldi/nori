@@ -32,11 +32,14 @@ pub enum Ask {
         #[serde(default)]
         source: Option<String>,
     },
+    /// The artists, in order `sort`; with `scope`, a genre's or a decade's page's (`Core::artists_in`).
     Artists {
         #[serde(default)]
         sort: Option<String>,
         #[serde(default)]
         reversed: bool,
+        #[serde(default)]
+        scope: Option<LibraryFilter>,
     },
     Artist {
         id: String,
@@ -68,9 +71,13 @@ pub enum Ask {
         #[serde(default)]
         reversed: bool,
     },
+    /// A genre's songs and what its page holds ([`scope_page`]).
+    Genre { name: String },
     /// What an empty search offers to browse: the biggest genres and the decades, from the offline index.
     Browse,
     Decades,
+    /// A decade's songs, by its first year, and what its page holds ([`scope_page`]).
+    Decade { start: u32 },
     /// The top-level music folders.
     Folders,
     /// One folder's subfolders and songs, by id, in the source it comes from.
@@ -86,7 +93,8 @@ pub enum Ask {
         source: Option<String>,
     },
     /// The songs list in order `sort` (a `browse::song_sorts` name), turned around when `reversed`, only the
-    /// favorites with `favorites`, narrowed by `filter`, a page from `offset` (`Client::songs_listed_filtered`).
+    /// favorites with `favorites`, narrowed by `filter`, a page from `offset` (`Client::songs_listed_filtered`);
+    /// with `scope`, locked to a genre's or a decade's page's (`browse::scoped`).
     Songs {
         sort: String,
         #[serde(default)]
@@ -97,6 +105,8 @@ pub enum Ask {
         filter: LibraryFilter,
         #[serde(default)]
         offset: u32,
+        #[serde(default)]
+        scope: Option<LibraryFilter>,
     },
     /// What this browser played, newest first, a page from `after` (none: the newest).
     History { after: Option<HistoryPlace> },
@@ -134,7 +144,7 @@ impl Ask {
             Ask::Genres { .. } => Read::GenreList,
             Ask::Folders => Read::FolderIndex,
             Ask::Folder { id, .. } => Read::FolderById { id },
-            Ask::Albums { .. } | Ask::FolderAhead { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades | Ask::Library { .. } => return Err("read by the core, not the cache".into()),
+            Ask::Albums { .. } | Ask::FolderAhead { .. } | Ask::Genre { .. } | Ask::Songs { .. } | Ask::History { .. } | Ask::Browse | Ask::Decades | Ask::Decade { .. } | Ask::Library { .. } => return Err("read by the core, not the cache".into()),
             Ask::Starred => Read::StarredItems,
         })
     }
@@ -376,7 +386,19 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             }
             return Ok(out);
         }
-        Ask::Songs { sort, reversed, favorites, filter, offset } => {
+        Ask::Genre { name } => {
+            let v = client.genre_songs(name.clone()).await.map_err(net_error)?;
+            return scope_page(core, &v, nori_core::browse::genre_scope(name));
+        }
+        Ask::Decade { start } => {
+            let v = core.decade_songs(start).map_err(|e| net_error(e.into()))?;
+            return scope_page(core, &v, nori_core::browse::decade_scope(start));
+        }
+        Ask::Songs { sort, reversed, favorites, filter, offset, scope } => {
+            let filter = match scope {
+                Some(scope) => nori_core::browse::scoped(scope, filter),
+                None => filter,
+            };
             let p = client.songs_listed_filtered(sort, reversed, favorites, filter, offset).await.map_err(net_error)?;
             return Ok(json!({ "songs": songs(core, &p.songs), "exhausted": p.exhausted }));
         }
@@ -418,10 +440,16 @@ async fn read_value(client: &std::sync::Arc<Client>, ask: Ask) -> Result<Value, 
             let tiles: Vec<Value> = ordered.iter().map(|g| json!({ "name": g.name, "songCount": g.song_count, "cover": g.cover_art.as_deref().map(|c| cover(core, c, 300)) })).collect();
             return Ok(json!({ "genres": tiles }));
         }
-        Ask::Artists { sort, reversed } => {
-            let mut last = None;
-            client.read_each(Read::ArtistIndex, |p| last = Some(p)).await.map_err(net_error)?;
-            let Some(Page::Artists { v }) = last else { return Ok(Value::Null) };
+        Ask::Artists { sort, reversed, scope } => {
+            let v = match scope {
+                Some(scope) => core.artists_in(scope).map_err(|e| error(e.to_string()))?,
+                None => {
+                    let mut last = None;
+                    client.read_each(Read::ArtistIndex, |p| last = Some(p)).await.map_err(net_error)?;
+                    let Some(Page::Artists { v }) = last else { return Ok(Value::Null) };
+                    v
+                }
+            };
             let sort = sort.as_deref().and_then(nori_core::browse::ArtistSort::of_name).unwrap_or(nori_core::browse::ArtistSort::ByName);
             let ordered = core.artists_in_order(v, sort, reversed).map_err(|e| error(e.to_string()))?;
             return Ok(page(client, Page::Artists { v: ordered }));
@@ -586,39 +614,13 @@ pub(crate) fn playlist(client: &Client, p: &nori_core::Playlist) -> Value {
     v
 }
 
-/// A genre's or a decade's page, as the page names it: read whole, then held by the worker for the page's
-/// life ([`grouped_page`]), so its views are ordered and narrowed there without the songs coming back.
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-enum PageOfSongs {
-    Genre { name: String },
-    /// By its first year.
-    Decade { start: u32 },
-}
-
-/// Reads the page `ask` names (JSON, a [`PageOfSongs`]): its songs and how its views show them.
-pub async fn grouped_page(client: &std::sync::Arc<Client>, ask: &str) -> Result<std::sync::Arc<nori_core::grouped::GroupedPage>, JsValue> {
-    match serde_json::from_str::<PageOfSongs>(ask).map_err(error)? {
-        PageOfSongs::Genre { name } => client.genre_grouped(name).await.map_err(net_error),
-        PageOfSongs::Decade { start } => client.core().decade_grouped(start).map_err(|e| net_error(e.into())),
-    }
-}
-
-/// What a genre's or a decade's page draws of `p`: the views it offers by name (`browse::songs_views`; none,
-/// the songs alone), its songs, albums and artists (each `{ artist, songs }`, how many of the songs are
-/// theirs) as the views' rows index them, how many songs are on no album (`loose`) and in all (`songCount`),
-/// and its picture (`covers`: four make a mosaic, fewer the first alone).
-pub fn grouped(core: &Core, p: &nori_core::grouped::GroupedPage) -> Value {
-    let groups = &p.groups;
-    json!({
-        "songs": songs(core, &p.songs),
-        "views": nori_core::browse::songs_views(groups).iter().map(|v| v.name()).collect::<Vec<_>>(),
-        "albums": albums(core, &groups.albums),
-        "artists": groups.artists.iter().map(|a| json!({ "artist": artist(core, &a.artist), "songs": a.songs })).collect::<Value>(),
-        "loose": groups.loose,
-        "songCount": groups.songs,
-        "covers": groups.covers.iter().map(|c| cover(core, c, 300)).collect::<Vec<_>>(),
-    })
+/// A genre's or a decade's page: its songs `v`, the filter it locks on the Library's lists (`scope`), and
+/// what it holds in the offline index (`Core::scope_summary`; null without one, the songs then shown alone):
+/// how many albums, artists and songs, and its picture, the first of its covers.
+fn scope_page(core: &Core, v: &[Song], scope: LibraryFilter) -> Result<Value, JsValue> {
+    let summary = core.scope_summary(scope.clone()).map_err(|e| error(e.to_string()))?;
+    let summary = summary.map(|s| json!({ "albums": s.albums, "artists": s.artists, "songs": s.songs, "cover": s.covers.first().map(|c| cover(core, c, 300)) }));
+    Ok(json!({ "songs": songs(core, v), "scope": scope, "summary": summary }))
 }
 
 /// How many of `v` show until Show all is pressed.

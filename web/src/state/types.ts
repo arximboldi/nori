@@ -54,13 +54,10 @@ export type SongAt = { id: string; source: string | null };
 export type PlaylistAt = Kept & { id: string };
 /** How a genre's or a decade's page shows its songs (the core's `SongsView`, by name). */
 export type SongsView = "albums" | "artists" | "songs";
-/** An artist of a page's songs, and how many of them are theirs (the core's `SongArtist`). */
-export type SongArtist = { artist: Artist; songs: number };
-/** A genre's or a decade's page as the worker holds it (`grouped_read`, the core's `GroupedPage`): the number
- * it is held by (`page`), the views it offers (none: its songs alone), its songs, albums and artists as the
- * views' rows index them, how many songs are on no album (`loose`) and in all (`songCount`), and its picture
- * (`covers`). */
-export type GroupedPage = { page: number; views: SongsView[]; songs: Song[]; albums: Album[]; artists: SongArtist[]; loose: number; songCount: number; covers: string[] };
+/** A genre's or a decade's page as read (crates/web pages.rs `scope_page`): its songs, the filter it locks on
+ * the Library's lists (`scope`), and what it holds in the offline index (null without one): how many albums,
+ * artists and songs, and its picture. */
+export type ScopeRead = { songs: Song[]; scope: LibraryFilter; summary: { albums: number; artists: number; songs: number; cover: string | null } | null };
 /** As the server names it: the name is `value`. */
 /** A genre with songs, as the core lists them (`genres_listed`): a cover of its songs where it has one. */
 export type Genre = { name: string; songCount: number; cover?: string };
