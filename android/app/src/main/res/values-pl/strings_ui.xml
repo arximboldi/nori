@@ -122,6 +122,7 @@
     <string name="albums">Albumy</string>
     <string name="artists">Wykonawcy</string>
     <string name="songs">Utwory</string>
+    <string name="songs_without_album">Utwory bez albumu</string>
     <string name="playlists">Playlisty</string>
     <string name="smart">Inteligentne</string>
     <string name="history">Historia</string>

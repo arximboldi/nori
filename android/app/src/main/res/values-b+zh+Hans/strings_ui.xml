@@ -116,6 +116,7 @@
     <string name="albums">专辑</string>
     <string name="artists">艺人</string>
     <string name="songs">歌曲</string>
+    <string name="songs_without_album">无专辑的歌曲</string>
     <string name="playlists">歌单</string>
     <string name="smart">智能</string>
     <string name="history">历史</string>

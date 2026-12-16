@@ -116,6 +116,7 @@
     <string name="albums">專輯</string>
     <string name="artists">藝人</string>
     <string name="songs">歌曲</string>
+    <string name="songs_without_album">無專輯的歌曲</string>
     <string name="playlists">播放清單</string>
     <string name="smart">智慧</string>
     <string name="history">紀錄</string>
