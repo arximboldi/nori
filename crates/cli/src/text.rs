@@ -1267,6 +1267,11 @@ pub fn albums(n: u32) -> String {
     count(n as u64, "album", "albums")
 }
 
+/// "1 artist", "8 artists": a genre's or a decade's Artists view.
+pub fn artists(n: u32) -> String {
+    tr_plural("artists", n as u64, "1 artist", "%d artists")
+}
+
 /// How far the lyrics are nudged: "+0.5 s".
 pub fn nudge(ms: i64) -> String {
     format!("{} s", numbers::nudge(ms, POINT))
@@ -1621,11 +1626,11 @@ pub mod hints {
     pub const HISTORY: Hints = &[("enter", "play"), ("m", "menu"), ("#", "listening stats"), ("c", "clear"), ("?", "keys")];
     pub const STATS: Hints = &[("[ ]", "period"), ("*", "this device, all devices"), ("↑ ↓", "scroll"), ("esc", "back"), ("?", "keys")];
     pub const PAGE: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("X", "shuffle"), ("f", "favorite"), ("esc", "back"), ("?", "keys")];
-    /// A genre's or a decade's page that offers its albums or its songs, in the one and the other.
-    pub const ALBUMS_PAGE: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play all"), ("X", "shuffle"), ("[ ]", "albums, songs"), ("esc", "back"), ("?", "keys")];
-    pub const SONGS_PAGE: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("X", "shuffle"), ("[ ]", "albums, songs"), ("esc", "back"), ("?", "keys")];
-    /// A page of artists (a genre's, A–Z).
-    pub const ARTISTS_PAGE: Hints = &[("enter", "open"), ("m", "menu"), ("esc", "back"), ("?", "keys")];
+    /// A genre's or a decade's page: its albums or artists, its songs, and its songs where it offers no
+    /// other view; each with the library's list controls.
+    pub const GROUPED_PAGE: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play all"), ("S", "sort"), ("V", "↑↓"), ("T", "filter"), ("/", "find"), ("[ ]", "view"), ("esc", "back"), ("?", "keys")];
+    pub const GROUPED_SONGS: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("S", "sort"), ("V", "↑↓"), ("T", "filter"), ("/", "find"), ("[ ]", "view"), ("esc", "back"), ("?", "keys")];
+    pub const SONGS_PAGE: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("S", "sort"), ("V", "↑↓"), ("T", "filter"), ("/", "find"), ("esc", "back"), ("?", "keys")];
     pub const FILTERED_PAGE: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("/", "filter"), ("esc", "back"), ("?", "keys")];
     pub const ARTISTS: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("[ ]", "section"), ("/", "filter"), ("?", "keys")];
     pub const FILTERING: Hints = &[("enter", "keep"), ("esc", "clear"), ("ctrl u", "clear text"), ("/", "search, when empty")];
@@ -1709,6 +1714,9 @@ pub fn filter_albums() -> &'static str {
 }
 pub fn filter_songs() -> &'static str {
     tr("Filter songs")
+}
+pub fn filter_artists() -> &'static str {
+    tr("Filter artists")
 }
 pub fn filter_values() -> &'static str {
     tr("Filter values")
@@ -2055,6 +2063,18 @@ pub fn song_sort(name: &str) -> &'static str {
         "PLAYS" => tr("Most played"),
         "LONGEST" => tr("Longest"),
         _ => tr("Title"),
+    }
+}
+
+/// One of a genre's or a decade's view's orders (`grouped::grouped_sorts`): its albums' and songs' named
+/// as the library's lists name them.
+pub fn grouped_sort(sort: &nori_core::grouped::GroupedSort) -> &'static str {
+    use nori_core::grouped::{GroupedSort, SongArtistSort};
+    match sort {
+        GroupedSort::Album { sort } => album_sort(*sort),
+        GroupedSort::Song { name } => song_sort(name),
+        GroupedSort::Artist { sort: SongArtistSort::MostSongs } => tr("Most songs"),
+        GroupedSort::Artist { sort: SongArtistSort::ByName } => tr("Name"),
     }
 }
 

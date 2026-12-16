@@ -24,7 +24,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use nori_core::browse::{AlbumSort, SongsView};
 
-use crate::app::{App, Button, DeviceRow, Focus, HomeLine, Hit, Item, LibLine, ListRef, Load, LoginLine, LoginOption, Overlay, Page, Panel, Place, QueueRow, SearchRow, Sel, SongsLine, Target, View, CERT_FIELDS, PANELS, PROXY_FIELDS};
+use crate::app::{App, Button, DeviceRow, Focus, HomeLine, Hit, Item, LibLine, ListRef, Load, LoginLine, LoginOption, Overlay, Page, Panel, Place, QueueRow, SearchRow, Sel, Target, View, CERT_FIELDS, PANELS, PROXY_FIELDS};
 use crate::art::{Art, Theme};
 use crate::lyrics::Words;
 use crate::keys::{Scope, BINDINGS};
@@ -485,19 +485,18 @@ fn hints(app: &App) -> &'static [(&'static str, &'static str)] {
             Panel::Playing => h::PLAYING,
         };
     }
-    let filtering = app.page().is_none() && app.library.find.typing
-        || matches!(app.page(), Some(Page::Playlist { filter, .. }) if filter.typing);
+    let filtering = app.page().is_none() && app.library.find.typing || app.page().and_then(Page::find).is_some_and(|f| f.typing);
     if filtering {
         return h::FILTERING;
     }
     if let Some(p) = app.page() {
         let offered = matches!(p, Page::Playlist { detail: Load::Ready(d), filter, .. } if nori_core::pages::filter_offered(d.songs.len() as u32, filter.shown()));
         return match p.songs_view() {
-            _ if matches!(p, Page::SongArtists { .. }) => h::ARTISTS_PAGE,
-            Some(SongsView::Albums) => h::ALBUMS_PAGE,
-            Some(SongsView::Songs) if !p.songs_views().is_empty() => h::SONGS_PAGE,
-            _ if offered => h::FILTERED_PAGE,
-            _ => h::PAGE,
+            Some(SongsView::Songs) if p.songs_views().is_empty() => h::SONGS_PAGE,
+            Some(SongsView::Songs) => h::GROUPED_SONGS,
+            Some(_) => h::GROUPED_PAGE,
+            None if offered => h::FILTERED_PAGE,
+            None => h::PAGE,
         };
     }
     match app.view {
@@ -1294,8 +1293,12 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         Page::Album { .. } | Page::DownloadedAlbum { .. } => Reading::Album,
         Page::Artist { .. } | Page::DownloadedArtist { .. } => Reading::Artist,
         Page::Playlist { .. } | Page::DownloadedPlaylist { .. } | Page::Import { .. } => Reading::Playlist,
-        Page::Genre { view: SongsView::Albums, .. } | Page::Decade { view: SongsView::Albums, .. } => Reading::Grouped,
-        Page::Genre { .. } | Page::Decade { .. } | Page::Folder { .. } => Reading::Songs,
+        Page::Genre { grouped, .. } | Page::Decade { grouped, .. } => match grouped.view {
+            SongsView::Albums => Reading::Grouped,
+            SongsView::Artists => Reading::Artists,
+            SongsView::Songs => Reading::Songs,
+        },
+        Page::Folder { .. } => Reading::Songs,
         _ => Reading::Mix,
     };
     // star: None when the page has no seal (an album's or artist's where seals are kept, a playlist's
@@ -1318,7 +1321,6 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         Page::Import { review: Load::Failed(e), .. } => return failed(f, area, t, e),
         Page::Genre { name, songs: Load::Ready(g), .. } => (name.clone(), String::new(), crate::text::songs_caption(g.songs.len() as u32, g.songs.iter().map(|s| s.duration as u64).sum()), None),
         Page::Decade { start, songs: Load::Ready(g), .. } => (crate::text::decade(*start), String::new(), crate::text::songs_caption(g.songs.len() as u32, g.songs.iter().map(|s| s.duration as u64).sum()), None),
-        Page::SongArtists { of, artists, .. } => (tr("Artists").to_string(), of.clone(), crate::text::count(artists.len() as u64, "artist", "artists"), None),
         Page::Folder { detail: Load::Ready(d), .. } => (crate::text::folder_title(&d.name), String::new(), crate::text::folder_caption(d.folders.len(), d.songs.len(), d.songs.iter().map(|s| s.duration as u64).sum()), None),
         Page::Genre { songs: Load::Failed(e), .. } | Page::Decade { songs: Load::Failed(e), .. } | Page::Folder { detail: Load::Failed(e), .. } => return failed(f, area, t, e),
         Page::Album { detail: Load::Failed(e), .. } | Page::DownloadedAlbum { detail: Load::Failed(e), .. } | Page::Artist { detail: Load::Failed(e), .. } | Page::DownloadedArtist { detail: Load::Failed(e), .. } | Page::Playlist { detail: Load::Failed(e), .. } | Page::DownloadedPlaylist { detail: Load::Failed(e), .. } => {
@@ -1358,7 +1360,7 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
         } else if r.ready() {
             plays.push((Span::styled(crate::text::create_playlist(), bold().fg(t.ink)), Button::CreateImport));
         }
-    } else if !matches!(p, Page::Row { .. } | Page::SongArtists { .. }) {
+    } else if !matches!(p, Page::Row { .. }) {
         plays.push((Span::styled(crate::text::play(), bold().fg(t.ink)), Button::PlayAll));
         plays.push((Span::styled(crate::text::shuffle(), Style::default().fg(t.ink)), Button::ShuffleAll));
     }
@@ -1368,16 +1370,18 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
     line(row_of(area, 1), &by, plays);
     let head: Vec<(Span<'static>, Button)> = actions.iter().map(|a| (Span::styled(crate::text::page_action(*a, missing), t.dim()), Button::Page(*a))).collect();
     // A genre's or a decade's views stand where its caption would, each saying what it holds ("48 albums",
-    // "312 songs"), the one shown bold and underlined as the library's sections are; [ and ] step through them.
+    // "8 artists", "312 songs"), the one shown bold and underlined as the library's sections are; [ and ]
+    // step through them.
     let views = p.songs_views();
     line(row_of(area, 2), if views.is_empty() { &caption } else { "" }, head);
-    if let (Some(g), Some(shown)) = (p.song_groups().filter(|_| !views.is_empty()), p.songs_view()) {
-        let r = row_of(area, 2);
+    if let (Some((g, _)), Some(shown)) = (p.grouped().filter(|_| !views.is_empty()), p.songs_view()) {
+        let (r, g) = (row_of(area, 2), &g.groups);
         let words: Vec<(Span<'static>, Button)> = views
             .iter()
             .map(|&v| {
                 let name = match v {
                     SongsView::Albums => crate::text::count(g.albums.len() as u64, "album", "albums"),
+                    SongsView::Artists => crate::text::artists(g.artists.len() as u32),
                     SongsView::Songs => crate::text::count(g.songs as u64, "song", "songs"),
                 };
                 (Span::styled(name, if v == shown { bold().fg(t.ink).add_modifier(Modifier::UNDERLINED) } else { t.dim() }), Button::SongsView(v))
@@ -1460,35 +1464,44 @@ fn page(f: &mut Frame, area: Rect, app: &mut App, t: &Theme, focused: bool) {
                 }
             });
         }
-        Page::Genre { songs: Load::Ready(g), view, sel, .. } | Page::Decade { songs: Load::Ready(g), view, sel, .. } if nori_core::browse::songs_view_shown(*view, &g.groups) == SongsView::Albums => {
-            let groups = &g.groups;
-            let lines = crate::app::songs_lines(groups);
-            list(f, body, sel, lines.len(), ListRef::Page, hits, t, focused, &|i, w| match lines[i] {
-                SongsLine::Artists => {
-                    let more = if groups.artists.len() > crate::app::SONG_ARTISTS_SHOWN { crate::text::show_all() } else { "" };
-                    spread(vec![Span::styled(tr("Artists"), bold().fg(t.ink))], Span::styled(format!("{more} "), t.dim()), w)
-                }
-                SongsLine::Artist(k) => {
-                    let a = &groups.artists[k];
-                    let name = tags.named(&a.artist.name, &a.artist.source);
-                    spread(vec![Span::raw("  "), Span::styled(name, Style::default().fg(t.ink))], Span::styled(format!("{} ", crate::text::count(a.songs as u64, "song", "songs")), t.dim()), w)
-                }
-                SongsLine::Album(k) => {
-                    let item = Item::Album(groups.albums[k].clone());
-                    item_line(&item, w, t, starred(&item, seals, stars), false, tags)
-                }
-                SongsLine::Loose => spread(vec![Span::styled(tr("Songs without an album"), Style::default().fg(t.ink))], Span::styled(format!("{} ", groups.loose), t.dim()), w),
-            });
-        }
-        Page::Genre { songs: Load::Ready(g), sel, .. } | Page::Decade { songs: Load::Ready(g), sel, .. } => {
-            let songs = &g.songs;
-            list(f, body, sel, songs.len(), ListRef::Page, hits, t, focused, &|i, w| song_line(&songs[i], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&songs[i], p)), true));
-        }
-        Page::SongArtists { artists, sel, .. } => {
-            list(f, body, sel, artists.len(), ListRef::Page, hits, t, focused, &|i, w| {
-                let a = &artists[i];
-                let name = tags.named(&a.artist.name, &a.artist.source);
-                spread(vec![Span::styled(name, Style::default().fg(t.ink))], Span::styled(format!("{} ", crate::text::count(a.songs as u64, "song", "songs")), t.dim()), w)
+        Page::Genre { songs: Load::Ready(g), grouped, sel, .. } | Page::Decade { songs: Load::Ready(g), grouped, sel, .. } => {
+            // The view's controls as the library's lists show theirs: its filter, Favorites only, its order.
+            let view = grouped.shown(g);
+            let l = grouped.list(view);
+            let arrow = match nori_core::grouped::grouped_order_way(&l.order) {
+                nori_core::browse::SortDirection::Ascending => " ↑",
+                nori_core::browse::SortDirection::Descending => " ↓",
+                nori_core::browse::SortDirection::Shuffled => "",
+            };
+            let chips = crate::text::filter_chips(&l.filter);
+            let active = if chips.is_empty() { String::new() } else { format!("{}   ", chips.join(" · ")) };
+            let only = if l.favorites { format!("{}   ", crate::text::favorites_only()) } else { String::new() };
+            let sort = format!("{active}{only}{}  {}{arrow} ", crate::text::sort_by(), crate::text::grouped_sort(&l.order.sort));
+            put(f, Paragraph::new(spread(Vec::new(), Span::styled(sort, t.dim()), body.width as usize)), row_of(body, 0));
+            let mut body = below(body, 1);
+            if grouped.find.shown() {
+                filter_line(f, row_of(body, 0), &grouped.find, t);
+                body = below(body, 2);
+            }
+            let (groups, rows, loose) = (&g.groups, &grouped.rows, grouped.loose(g));
+            if rows.is_empty() && !loose {
+                return empty(f, body, t, tr("Nothing matches"));
+            }
+            list(f, body, sel, rows.len() + usize::from(loose), ListRef::Page, hits, t, focused, &|i, w| match rows.get(i) {
+                // After the albums, the songs on no album.
+                None => spread(vec![Span::styled(tr("Songs without an album"), Style::default().fg(t.ink))], Span::styled(format!("{} ", groups.loose), t.dim()), w),
+                Some(&k) => match view {
+                    SongsView::Albums => {
+                        let item = Item::Album(groups.albums[k].clone());
+                        item_line(&item, w, t, starred(&item, seals, stars), false, tags)
+                    }
+                    SongsView::Artists => {
+                        let a = &groups.artists[k];
+                        let name = tags.named(&a.artist.name, &a.artist.source);
+                        spread(vec![Span::styled(name, Style::default().fg(t.ink))], Span::styled(format!("{} ", crate::text::count(a.songs as u64, "song", "songs")), t.dim()), w)
+                    }
+                    SongsView::Songs => song_line(&g.songs[k], &marks, i + 1, w, t, playing.as_ref().is_some_and(|p| nori_core::Keyed::is(&g.songs[k], p)), true),
+                },
             });
         }
         Page::Folder { detail: Load::Ready(d), sel, .. } => {
