@@ -118,7 +118,6 @@
     <string name="albums">Álbumes</string>
     <string name="artists">Artistas</string>
     <string name="songs">Canciones</string>
-    <string name="songs_without_album">Canciones sin álbum</string>
     <string name="playlists">Playlists</string>
     <string name="smart">Inteligentes</string>
     <string name="history">Historial</string>
@@ -587,6 +586,10 @@
     <plurals name="albums">
         <item quantity="one">%d álbum</item>
         <item quantity="other">%d álbumes</item>
+    </plurals>
+    <plurals name="artists">
+        <item quantity="one">%d artista</item>
+        <item quantity="other">%d artistas</item>
     </plurals>
     <plurals name="releases">
         <item quantity="one">%d lanzamiento</item>

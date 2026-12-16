@@ -15,6 +15,10 @@
       "one": "%d álbum",
       "other": "%d álbumes"
     },
+    "artists": {
+      "one": "%d artista",
+      "other": "%d artistas"
+    },
     "analysis_offer_title": {
       "one": "¿Analizar %d canción descargada?",
       "other": "¿Analizar %d canciones descargadas?"
@@ -1946,7 +1950,6 @@
     "Songs copied to nori": "Canciones copiadas a nori",
     "Songs in lists": "Canciones en listas",
     "Songs play whole, one after another": "Las canciones suenan enteras, una tras otra",
-    "Songs without an album": "Canciones sin álbum",
     "Songs you download show here while they arrive, and for a while after.": "Las canciones que descargues salen aquí mientras llegan, y un rato después.",
     "Songs you mark with the seal gather here.": "Aquí se reúnen las canciones que marcas con el sello.",
     "Songs your server marks explicit": "Canciones que tu servidor marca como explícitas",
@@ -2100,7 +2103,7 @@
     "The jam host returned an invalid reply.": "El anfitrión de la Jam devolvió una respuesta no válida.",
     "The key and secret are from last.fm/api/account/create. Then you allow nori on Last.fm.": "La clave y el secreto salen de last.fm/api/account/create. Luego autorizas a nori en Last.fm.",
     "The libraries, fonts and data this app is made of, and their terms": "Las bibliotecas, fuentes y datos de los que está hecha la app, y sus términos",
-    "The library's section, the settings' group, the search's kind, the stats' period, or a genre's or a decade's albums or songs, before or after": "La sección de la biblioteca, el grupo de ajustes, el tipo de búsqueda, el periodo de estadísticas o los álbumes o canciones de un género o una década, anterior o siguiente",
+    "The library's section, the settings' group, the search's kind, the stats' period, or a genre's or a decade's albums, artists or songs, before or after": "La sección de la biblioteca, el grupo de ajustes, el tipo de búsqueda, el periodo de estadísticas o los álbumes, artistas o canciones de un género o una década, anterior o siguiente",
     "The license text could not be read.": "No se pudo leer el texto de la licencia.",
     "The limit can't be negative.": "El límite no puede ser negativo.",
     "The line being sung, as it’s sung.": "La línea que se canta, mientras se canta.",
@@ -2509,7 +2512,6 @@
     "album %@ dB": "álbum %@ dB",
     "album {value} dB": "álbum {value} dB",
     "albums": "álbumes",
-    "albums, songs": "álbumes, canciones",
     "artists": "artistas",
     "ask again": "preguntar otra vez",
     "back": "atrás",
@@ -2746,6 +2748,7 @@
     "unknown ABI": "ABI desconocida",
     "unreachable": "inaccesible",
     "user/repo or https://…/index.json": "usuario/repo o https://…/index.json",
+    "view": "vista",
     "yes": "sí",
     "your server": "tu servidor",
     "{about} Key set.": "{about} Clave guardada.",

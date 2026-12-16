@@ -14,6 +14,9 @@
     "albums": {
       "other": "%d 張專輯"
     },
+    "artists": {
+      "other": "%d 位藝人"
+    },
     "analysis_offer_title": {
       "other": "要分析 %d 首已下載的歌曲嗎？"
     },
@@ -1901,7 +1904,6 @@
     "Songs copied to nori": "複製到 nori 的歌曲",
     "Songs in lists": "清單中的歌曲",
     "Songs play whole, one after another": "歌曲完整播放，一首接一首",
-    "Songs without an album": "無專輯的歌曲",
     "Songs you download show here while they arrive, and for a while after.": "下載的歌曲會在下載時及之後一段時間顯示在這裡。",
     "Songs you mark with the seal gather here.": "你用印章標記的歌曲會匯集在這裡。",
     "Songs your server marks explicit": "伺服器標記為露骨的歌曲",
@@ -2055,7 +2057,7 @@
     "The jam host returned an invalid reply.": "Jam 主持人傳回了無效回應。",
     "The key and secret are from last.fm/api/account/create. Then you allow nori on Last.fm.": "金鑰和共用密鑰來自 last.fm/api/account/create。之後在 Last.fm 上允許 nori。",
     "The libraries, fonts and data this app is made of, and their terms": "構成此應用程式的程式庫、字型和資料及其條款",
-    "The library's section, the settings' group, the search's kind, the stats' period, or a genre's or a decade's albums or songs, before or after": "切換音樂庫分區、設定群組、搜尋類型、統計週期，或曲風、年代的專輯與歌曲",
+    "The library's section, the settings' group, the search's kind, the stats' period, or a genre's or a decade's albums, artists or songs, before or after": "切換音樂庫分區、設定群組、搜尋類型、統計週期，或曲風、年代的專輯、藝人與歌曲",
     "The license text could not be read.": "無法讀取授權文字。",
     "The limit can't be negative.": "上限不能為負數。",
     "The line being sung, as it’s sung.": "正在演唱的歌詞，隨唱隨顯。",
@@ -2464,7 +2466,6 @@
     "album %@ dB": "專輯 %@ dB",
     "album {value} dB": "專輯 {value} dB",
     "albums": "專輯",
-    "albums, songs": "專輯、歌曲",
     "artists": "藝人",
     "ask again": "重新請求",
     "back": "返回",
@@ -2701,6 +2702,7 @@
     "unknown ABI": "未知 ABI",
     "unreachable": "無法連線",
     "user/repo or https://…/index.json": "使用者/儲存庫 或 https://…/index.json",
+    "view": "檢視",
     "yes": "是",
     "your server": "你的伺服器",
     "{about} Key set.": "{about} 金鑰已設定。",

@@ -19,6 +19,10 @@
       "one": "Analyze %d downloaded song?",
       "other": "Analyze %d downloaded songs?"
     },
+    "artists": {
+      "one": "%d artist",
+      "other": "%d artists"
+    },
     "car_song_count": {
       "one": "%1$d song",
       "other": "%1$d songs"
@@ -1946,7 +1950,6 @@
     "Songs copied to nori": "Songs copied to nori",
     "Songs in lists": "Songs in lists",
     "Songs play whole, one after another": "Songs play whole, one after another",
-    "Songs without an album": "Songs without an album",
     "Songs you download show here while they arrive, and for a while after.": "Songs you download show here while they arrive, and for a while after.",
     "Songs you mark with the seal gather here.": "Songs you mark with the seal gather here.",
     "Songs your server marks explicit": "Songs your server marks explicit",
@@ -2100,7 +2103,7 @@
     "The jam host returned an invalid reply.": "The jam host returned an invalid reply.",
     "The key and secret are from last.fm/api/account/create. Then you allow nori on Last.fm.": "The key and secret are from last.fm/api/account/create. Then you allow nori on Last.fm.",
     "The libraries, fonts and data this app is made of, and their terms": "The libraries, fonts and data this app is made of, and their terms",
-    "The library's section, the settings' group, the search's kind, the stats' period, or a genre's or a decade's albums or songs, before or after": "The library's section, the settings' group, the search's kind, the stats' period, or a genre's or a decade's albums or songs, before or after",
+    "The library's section, the settings' group, the search's kind, the stats' period, or a genre's or a decade's albums, artists or songs, before or after": "The library's section, the settings' group, the search's kind, the stats' period, or a genre's or a decade's albums, artists or songs, before or after",
     "The license text could not be read.": "The license text could not be read.",
     "The limit can't be negative.": "The limit can't be negative.",
     "The line being sung, as it’s sung.": "The line being sung, as it’s sung.",
@@ -2509,7 +2512,6 @@
     "album %@ dB": "album %@ dB",
     "album {value} dB": "album {value} dB",
     "albums": "albums",
-    "albums, songs": "albums, songs",
     "artists": "artists",
     "ask again": "ask again",
     "back": "back",
@@ -2746,6 +2748,7 @@
     "unknown ABI": "unknown ABI",
     "unreachable": "unreachable",
     "user/repo or https://…/index.json": "user/repo or https://…/index.json",
+    "view": "view",
     "yes": "yes",
     "your server": "your server",
     "{about} Key set.": "{about} Key set.",

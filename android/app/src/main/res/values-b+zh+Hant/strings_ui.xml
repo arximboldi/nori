@@ -116,7 +116,6 @@
     <string name="albums">專輯</string>
     <string name="artists">藝人</string>
     <string name="songs">歌曲</string>
-    <string name="songs_without_album">無專輯的歌曲</string>
     <string name="playlists">播放清單</string>
     <string name="smart">智慧</string>
     <string name="history">紀錄</string>
@@ -579,6 +578,9 @@
     </plurals>
     <plurals name="albums">
         <item quantity="other">%d 張專輯</item>
+    </plurals>
+    <plurals name="artists">
+        <item quantity="other">%d 位藝人</item>
     </plurals>
     <plurals name="releases">
         <item quantity="other">%d 張作品</item>
