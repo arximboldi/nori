@@ -27,9 +27,6 @@ import "../../../android/app/src/main/res/font/literata.ttf";
 
 // The main window's views. `shelf` is one of Home's shelves shown whole, `for-you` Home's picks.
 export enum View { home, search, all, albums, artists, playlists, songs, page, login, settings, equalizer, shelf, for-you, favorites, support, genres, history, downloads, stats, decades, folders, licences, home-rows, import }
-// The view a genre's or a decade's page shows (the core's `SongsView`); `none` on any other page, and on one
-// whose songs are on no album and by no artist, which lists them as a playlist does.
-export enum PageView { none, albums, artists, songs }
 // A panel beside the player: the inspector on the right, or Now Playing's beside the artwork.
 export enum Panel { none, queue, lyrics, devices }
 enum BackStep { none, page, setup, welcome, player, cancel-login, provider-again }
@@ -695,12 +692,17 @@ export global Frame {
     out property <length> under-bar: Chrome.top-room + 120px;
     // The foot of a page's title line (places and find field), which stays in place as the page scrolls.
     out property <length> head-end: Chrome.top-room + 48px;
+    // A genre's or a decade's page shows the Library's lists under its own head (`scoped`): its picture,
+    // `scope-art` high, where the Library's title line stands, the lists lower by what it takes past that line.
+    out property <length> scope-art: 104px;
+    in-out property <bool> scoped;
+    out property <length> lead: root.scoped ? root.title-y + root.scope-art + 14px - (Chrome.top-room + 58px) : 0px;
     // The Library hub's section chip strip sits directly under the title line, and each section starts below it.
-    out property <length> library-chips-y: Chrome.top-room + 58px;
-    out property <length> library-head-end: Chrome.top-room + 92px;
-    out property <length> library-bar-y: Chrome.top-room + 106px;
-    out property <length> library-under-title: Chrome.top-room + 106px;
-    out property <length> library-under-bar: Chrome.top-room + 162px;
+    out property <length> library-chips-y: Chrome.top-room + 58px + root.lead;
+    out property <length> library-head-end: Chrome.top-room + 92px + root.lead;
+    out property <length> library-bar-y: Chrome.top-room + 106px + root.lead;
+    out property <length> library-under-title: Chrome.top-room + 106px + root.lead;
+    out property <length> library-under-bar: Chrome.top-room + 162px + root.lead;
     public pure function gutter(width: length) -> length {
         return max(clamp(width * 0.032, 32px, 40px), (width - root.widest) / 2);
     }
@@ -3511,15 +3513,11 @@ component Grid inherits Remembered {
     property <length> out-right: max(self.width, root.room);
     property <length> in-left: -root.step;
     property <length> row-step: root.side + 46px + 24px;
-    // What of it is seen: from how far past its top, and how high. A grid laid in a page that scrolls round
-    // it (`interactive: false`) is seen as that page scrolls.
-    in property <length> seen-from: -self.content-y;
-    in property <length> seen-height: self.height;
-    property <int> shown-first: max(0, floor((root.seen-from - root.head) / root.row-step) - 1) * root.columns;
-    property <int> shown-count: max(0, min(root.cards.length - root.shown-first, (ceil(root.seen-height / root.row-step) + 2) * root.columns));
+    property <int> shown-first: max(0, floor((-self.content-y - root.head) / root.row-step) - 1) * root.columns;
+    property <int> shown-count: max(0, min(root.cards.length - root.shown-first, (ceil(self.height / root.row-step) + 2) * root.columns));
     // While they flow, the cards drawn are those seen in either layout.
-    property <int> was-first: max(0, floor((root.seen-from - root.head) / root.row-step) - 1) * max(1, root.before);
-    property <int> was-end: min(root.cards.length, root.was-first + (ceil(root.seen-height / root.row-step) + 2) * max(1, root.before));
+    property <int> was-first: max(0, floor((-self.content-y - root.head) / root.row-step) - 1) * max(1, root.before);
+    property <int> was-end: min(root.cards.length, root.was-first + (ceil(self.height / root.row-step) + 2) * max(1, root.before));
     property <int> first: root.flowing ? min(root.shown-first, root.was-first) : root.shown-first;
     property <int> visible-count: root.flowing ? max(root.shown-first + root.shown-count, root.was-end) - root.first : root.shown-count;
     content-height: root.head + ceil(root.cards.length / root.columns) * root.row-step + root.bottom;
@@ -10679,6 +10677,15 @@ export component AppWindow inherits Window {
     in property <[Card]> search-genres;
     in property <[DecadeLine]> decades;
     callback open-decade(int);
+    // A genre's or a decade's page: the Library's Albums, Artists or Songs list locked to it (app.rs's
+    // `Scope`), under its own head in the Library's (the page's title, picture, Play and Shuffle, and
+    // glyphs). Its views as pills, each saying what it holds ("11 albums", "8 artists", "42 songs"),
+    // `scope-view` the one shown, picked with `scope-view-picked`; none on any other page.
+    in property <[string]> scope-views;
+    in property <int> scope-view;
+    callback scope-view-picked(int);
+    property <bool> scope-shown: root.scope-views.length > 0 && (root.view == View.albums || root.view == View.artists || root.view == View.songs);
+    changed scope-shown => { Frame.scoped = self.scope-shown; }
     // The Folders explorer: collapsible directory tree on the left, chosen folder's breadcrumbs,
     // subfolders and songs on the right. Folder actions live in the right-click context menu.
     in property <[FolderNode]> folder-tree;
@@ -10826,28 +10833,6 @@ export component AppWindow inherits Window {
     in property <[PageLink]> page-links;
     in property <[Card]> page-similar;
     callback open-link(string);
-    // A genre's or a decade's views (the core's `songs_views`), as pills in its caption's place, each saying
-    // what it holds ("48 albums", "8 artists", "312 songs"); none where its songs are on no album and by no
-    // artist. `page-view` is the one shown, picked with `page-view-picked`; `page-shows` what it is.
-    in property <[string]> page-views;
-    in property <int> page-view;
-    in property <PageView> page-shows;
-    callback page-view-picked(int);
-    // The view's list bar, as the Library's: its orders (`page-sorts`, each one's way in `page-sort-ways`, the
-    // one in use `page-sort`), its Filter with a chip for each filter on, and its Find field (`find-text`).
-    in property <[string]> page-sorts;
-    in property <[int]> page-sort-ways;
-    in property <int> page-sort;
-    callback page-sort-chosen(int);
-    in property <bool> page-meta-offered;
-    in property <[FilterChip]> page-meta-chips;
-    callback page-meta-opened();
-    callback page-meta-removed(string);
-    // The Albums and the Artists views' cards, as ordered and narrowed; under the albums, a line for the songs
-    // on no album (`page-loose`), which shows them in the Songs view (`page-loose-opened`).
-    in property <[Card]> page-cards;
-    in property <int> page-loose;
-    callback page-loose-opened();
     // A mix's covers, two by two in the cover's place.
     in property <[string]> page-covers;
     // The list head's glyphs, the core's `page_actions` in their order: 0 download, 1 download the rest, 2
@@ -11795,7 +11780,7 @@ export component AppWindow inherits Window {
     // `/` and Ctrl+F: the page's Find field takes the keys, where it has one and the page has them; from a
     // field, they search (app.rs).
     public function find-in-page() -> bool {
-        if keys.has-focus && (root.list-find-shown || (root.view == View.page && (root.page-filter-offered || root.page-shows != PageView.none))) {
+        if keys.has-focus && (root.list-find-shown || (root.view == View.page && root.page-filter-offered)) {
             KeyPick.find-asked += 1;
             return true;
         }
@@ -12971,7 +12956,8 @@ export component AppWindow inherits Window {
                             meta-opened => { root.albums-filter-opened(); }
                             meta-removed(f) => { root.albums-filter-removed(f); }
                             width: rows-scroll.width - 2 * root.page-gutter;
-                            shuffle: root.can-shuffle;
+                            // A genre's or a decade's page shuffles its songs in its head.
+                            shuffle: root.can-shuffle && !root.scope-shown;
                             shuffled => { root.shuffle-library(true); }
                         }
                         if waiting.sketch > 0: PageSketch {
@@ -13041,7 +13027,7 @@ export component AppWindow inherits Window {
                         meta-chips: root.view == View.albums ? root.albums-filter-chips : [];
                         meta-opened => { root.albums-filter-opened(); }
                         meta-removed(f) => { root.albums-filter-removed(f); }
-                        shuffle: root.view == View.albums && root.can-shuffle;
+                        shuffle: root.view == View.albums && root.can-shuffle && !root.scope-shown;
                         shuffled => { root.shuffle-library(true); }
                         action: root.view == View.playlists ? L10n.t("Import playlist") : "";
                         acted => { root.import-open = true; }
@@ -13410,7 +13396,7 @@ export component AppWindow inherits Window {
                                 meta-chips: root.songs-filter-chips;
                                 meta-opened => { root.songs-filter-opened(); }
                                 meta-removed(f) => { root.songs-filter-removed(f); }
-                                shuffle: root.can-shuffle;
+                                shuffle: root.can-shuffle && !root.scope-shown;
                                 shuffled => { root.shuffle-library(false); }
                             }
                         }
@@ -14565,30 +14551,8 @@ export component AppWindow inherits Window {
                                                 font-weight: 500;
                                                 wrap: word-wrap;
                                             }
-                                            // A genre's or a decade's views in its caption's place, the one shown
-                                            // raised, as Android's list head.
-                                            if root.page-views.length > 0: HorizontalLayout {
-                                                alignment: start;
-                                                padding-top: 6px;
-                                                spacing: 8px;
-                                                for v[i] in root.page-views: BarPill {
-                                                    raised: i == root.page-view;
-                                                    accessible-role: tab;
-                                                    accessible-label: v;
-                                                    accessible-checkable: true;
-                                                    accessible-checked: i == root.page-view;
-                                                    clicked => { root.page-view-picked(i); }
-                                                    Text {
-                                                        text: v;
-                                                        color: i == root.page-view ? Theme.text : Theme.dim;
-                                                        font-size: 14px;
-                                                        font-weight: 500;
-                                                        vertical-alignment: center;
-                                                    }
-                                                }
-                                            }
                                             // What the list holds fades in when the page's answer brings it.
-                                            if root.page-views.length == 0 && root.page-caption != "": Text {
+                                            if root.page-caption != "": Text {
                                                 opacity: 0;
                                                 init => { self.opacity = 1; }
                                                 animate opacity { duration: Motion.reduced ? 0ms : Motion.fade-in; easing: Curves.fade-in; }
@@ -14610,7 +14574,7 @@ export component AppWindow inherits Window {
                                                     y: 0;
                                                     width: self.preferred-width;
                                                     alignment: start;
-                                                    on: root.page-songs.length > 0 || root.page-shows != PageView.none;
+                                                    on: root.page-songs.length > 0;
                                                     seal: root.page-can-star && (root.page-kind == PageLayout.album || root.page-pinnable);
                                                     liked: root.page-starred;
                                                     shuffle-lit: root.page-shuffle-lit;
@@ -14752,89 +14716,6 @@ export component AppWindow inherits Window {
                                         opacity: waiting.sketch;
                                     }
                                 }
-                                // A genre's or a decade's view's list bar, as the Library's: its order, its Filter, and
-                                // at its end the Find field that narrows what the view shows.
-                                if root.page-shows != PageView.none: HorizontalLayout {
-                                    opacity: waiting.answer;
-                                    spacing: 8px;
-                                    ListBar {
-                                        horizontal-stretch: 1;
-                                        orders: root.page-sorts;
-                                        ways: root.page-sort-ways;
-                                        order: root.page-sort;
-                                        ordered(i) => { root.page-sort-chosen(i); }
-                                        meta-offered: root.page-meta-offered;
-                                        meta-chips: root.page-meta-chips;
-                                        meta-opened => { root.page-meta-opened(); }
-                                        meta-removed(f) => { root.page-meta-removed(f); }
-                                    }
-                                    Field {
-                                        horizontal-stretch: 0;
-                                        width: Frame.find-width;
-                                        height: 34px;
-                                        border-radius: 17px;
-                                        icon: Icons.search;
-                                        placeholder: L10n.f("Find in {value}", root.page-title);
-                                        text <=> root.find-text;
-                                        edited(t) => { root.find-edited(t); }
-                                        property <int> asked: KeyPick.find-asked;
-                                        changed asked => { self.take-focus(); }
-                                        leads-down: true;
-                                        down => { root.into-list(); }
-                                        accepted => { root.into-list(); }
-                                    }
-                                }
-                                // What the Find field left nothing of.
-                                if root.page-shows != PageView.none && root.find-text != "" && (root.page-shows == PageView.songs ? root.page-songs.length == 0 : root.page-cards.length == 0): Text {
-                                    text: root.find-note;
-                                    color: Theme.dim;
-                                }
-                                // The Albums and the Artists views' cards, each opening its album or its artist. Only the
-                                // cards seen (and a row either side) are made, as the songs' rows are.
-                                if root.page-shows == PageView.albums || root.page-shows == PageView.artists: Grid {
-                                    opacity: waiting.answer;
-                                    flow: root.slide-flow;
-                                    lag: root.page-lag;
-                                    swing: root.slide-swing;
-                                    height: self.content-height;
-                                    pad: 0;
-                                    bottom: 0;
-                                    interactive: false;
-                                    remember: false;
-                                    seen-from: -page-flick.content-y - self.y;
-                                    seen-height: page-flick.height;
-                                    keyed: true;
-                                    picked-row(top, h) => { page-flick.reveal(self.y + top, h, Chrome.top-room); }
-                                    cards: root.page-cards;
-                                    rev: root.covers-rev;
-                                    art(a, s, r) => { return root.art(a, s, r); }
-                                    open(c) => {
-                                        if c.kind == 1 {
-                                            root.open-artist(c);
-                                        } else {
-                                            root.open-album(c);
-                                        }
-                                    }
-                                    play(c) => {
-                                        if c.kind == 1 {
-                                            root.play-artist(c.id, c.source);
-                                        } else {
-                                            root.play-album(c.id, c.source);
-                                        }
-                                    }
-                                }
-                                // Its words at the page's edge, its plate reaching past it, as the Library's lines.
-                                if root.page-shows == PageView.albums && root.page-loose > 0: Rectangle {
-                                    height: 48px;
-                                    opacity: waiting.answer;
-                                    PlainLine {
-                                        x: -8px;
-                                        width: parent.width + 16px;
-                                        text: L10n.t("Songs without an album");
-                                        count: root.page-loose;
-                                        clicked => { root.page-loose-opened(); }
-                                    }
-                                }
                                 if root.page-kind == PageLayout.artist: ReleaseShelves {
                                     flow: root.slide-flow;
                                     lag: root.inner-lag;
@@ -14933,7 +14814,7 @@ export component AppWindow inherits Window {
                                     }
                                 }
                                 // A playlist or mix that holds nothing says so under its head.
-                                if root.page-kind == PageLayout.list && root.page-songs.length == 0 && root.page-shows == PageView.none && !root.loading: EmptyNote {
+                                if root.page-kind == PageLayout.list && root.page-songs.length == 0 && !root.loading: EmptyNote {
                                     padding-top: 48px;
                                     icon: Icons.music-note;
                                     title: L10n.t("No songs yet");
@@ -15260,14 +15141,89 @@ export component AppWindow inherits Window {
                     zoom => { root.zoom-window(); }
                 }
 
+                // A genre's or a decade's page heads the Library's list it shows, as Android's: its picture (four
+                // covers two by two, fewer the first, none the plain plate), its name, Play and Shuffle over all its
+                // songs and the core's glyphs for them; then its views as pills in the sections' place.
+                if root.scope-shown: Art {
+                    x: root.page-gutter;
+                    y: Frame.title-y;
+                    width: Frame.scope-art;
+                    height: self.width;
+                    border-radius: 8px;
+                    source: root.page-covers.length >= 4 ? root.pick-art(root.page-covers, root.covers-rev) : root.art(root.page-art, 1, root.covers-rev);
+                }
+                if root.scope-shown: VerticalLayout {
+                    x: root.page-gutter + Frame.scope-art + 20px;
+                    y: Frame.title-y;
+                    width: parent.width - self.x - root.page-gutter;
+                    height: Frame.scope-art;
+                    alignment: end;
+                    spacing: 8px;
+                    // Clear of the Find field at the line's end.
+                    HorizontalLayout {
+                        padding-right: Frame.find-width + 8px;
+                        PageTitle {
+                            text: root.page-title;
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 2px;
+                        PageActions {
+                            shuffle-lit: root.page-shuffle-lit;
+                            pausing: root.page-pausing;
+                            can-save: root.page-can-save;
+                            play(shuffle) => { root.play-page(shuffle); }
+                            save => { root.page-save(); }
+                        }
+                        for a in root.page-acts: Rectangle {
+                            width: 44px;
+                            height: 44px;
+                            y: (parent.height - self.height) / 2;
+                            if a == 9: PageStopButton {
+                                clicked => { root.page-act(a); }
+                            }
+                            if a != 9: IconButton {
+                                glyph: a == 2 ? Icons.check-circle : a == 4 ? Icons.playlist : a == 5 ? Icons.refresh : a == 6 ? Icons.sparks : a == 7 ? Icons.refresh-double : a == 8 ? Icons.share-ios : Icons.download;
+                                quiet: true;
+                                size: 44px;
+                                icon: 24px;
+                                clicked => { root.page-act(a); }
+                            }
+                        }
+                    }
+                }
+                if root.scope-shown: HorizontalLayout {
+                    x: root.page-gutter;
+                    y: Frame.library-chips-y;
+                    height: 34px;
+                    alignment: start;
+                    spacing: 8px;
+                    for v[i] in root.scope-views: BarPill {
+                        raised: i == root.scope-view;
+                        accessible-role: tab;
+                        accessible-label: v;
+                        accessible-checkable: true;
+                        accessible-checked: i == root.scope-view;
+                        clicked => { root.scope-view-picked(i); }
+                        Text {
+                            text: v;
+                            color: i == root.scope-view ? Theme.text : Theme.dim;
+                            font-size: 14px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
                 // Shared Library hub head: pinned Library title, Places (Downloads, History), Find and section chips.
-                if root.in-library: PageTitle {
+                if root.in-library && !root.scope-shown: PageTitle {
                     x: root.page-gutter;
                     y: Frame.title-y;
                     width: self.preferred-width;
                     text: L10n.t("Library");
                 }
-                if root.in-library: places := HorizontalLayout {
+                if root.in-library && !root.scope-shown: places := HorizontalLayout {
                     property <bool> named: parent.width >= 760px;
                     property <bool> has-find: root.list-name != "" && root.view != View.decades;
                     x: 0;
@@ -15306,7 +15262,7 @@ export component AppWindow inherits Window {
                     down => { root.into-list(); }
                     accepted => { root.into-list(); }
                 }
-                if root.in-library: sections := Flickable {
+                if root.in-library && !root.scope-shown: sections := Flickable {
                     property <bool> compact: self.width < 740px;
                     x: root.page-gutter;
                     y: Frame.library-chips-y;

@@ -7,7 +7,7 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString};
 
 use crate::app::over_pill;
 use crate::keys::Action;
-use crate::{AppWindow, Card, PageView, View};
+use crate::{AppWindow, Card, View};
 
 /// Where the keys stand: a region of the page and a row of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -349,8 +349,6 @@ impl Keyed {
         match m.get_view() {
             View::Songs | View::Favorites | View::History => Self::stacked(vec![songs(1, m.get_songs(), false, None)]),
             View::Downloads if m.get_downloads_picked() < 0 || m.get_downloads_picked() == 2 => Self::stacked(vec![songs(1, m.get_songs(), false, None)]),
-            // A genre's or a decade's Albums or Artists view: its cards.
-            View::Page if matches!(m.get_page_shows(), PageView::Albums | PageView::Artists) => Self::stacked(vec![grid(m.get_page_cards())]),
             View::Page => Self::stacked(vec![songs(0, m.get_page_songs(), true, Some(Whole::Page))]),
             View::Search if m.get_search_picked() == 0 => Self::stacked(vec![songs(2, m.get_search_songs(), false, None)]),
             View::All => Self::stacked(vec![grid(m.get_library_cards())]),

@@ -918,19 +918,6 @@ pub fn playlist_sort(sort: nori_core::browse::PlaylistSort) -> &'static str {
     }
 }
 
-/// One of the orders of a genre's or a decade's view (`grouped::grouped_sorts`): the Library's albums' and
-/// songs' orders, and for its artists the Genres list's.
-pub fn grouped_sort(sort: &nori_core::grouped::GroupedSort) -> &'static str {
-    use nori_core::browse::GenreSort;
-    use nori_core::grouped::{GroupedSort, SongArtistSort};
-    match sort {
-        GroupedSort::Album { sort } => album_sort(*sort),
-        GroupedSort::Artist { sort: SongArtistSort::MostSongs } => genre_sort(GenreSort::Songs),
-        GroupedSort::Artist { sort: SongArtistSort::ByName } => genre_sort(GenreSort::ByName),
-        GroupedSort::Song { name } => song_sort(name),
-    }
-}
-
 pub fn genre_sort(sort: nori_core::browse::GenreSort) -> &'static str {
     use nori_core::browse::GenreSort;
     match sort {
@@ -1058,7 +1045,7 @@ pub fn albums(n: u32) -> String {
 }
 
 /// How many artists a genre's or a decade's page has: "8 artists".
-pub fn artists(n: usize) -> String {
+pub fn artists(n: u32) -> String {
     tr_plural("artists", n as u64, "%d artist", "%d artists")
 }
 
@@ -1326,14 +1313,9 @@ pub fn compilations(on: bool) -> &'static str {
     if on { tr("Compilations") } else { tr("Not compilations") }
 }
 
-/// The filter dialog's title over a list of albums, artists or songs.
-pub fn filter_title(of: nori_core::browse::SongsView) -> &'static str {
-    use nori_core::browse::SongsView;
-    match of {
-        SongsView::Albums => tr("Filter albums"),
-        SongsView::Artists => tr("Filter artists"),
-        SongsView::Songs => tr("Filter songs"),
-    }
+/// The library filter dialog's title.
+pub fn filter_title(albums: bool) -> &'static str {
+    if albums { tr("Filter albums") } else { tr("Filter songs") }
 }
 
 /// Under an empty list that the find field `text` left nothing of.
