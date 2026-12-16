@@ -75,6 +75,7 @@ import dev.nori.music.ffi.HomeFilter
 import dev.nori.music.ffi.model.FeedShelf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -906,37 +907,72 @@ class DownloadedPlaylistViewModel(app: Application) : PlaylistViewModel(app) {
         .flatMapLatest { saved -> saved?.let { flowOf(it) } ?: super.loadPlaylist(id, at) }
 }
 
-/** A genre's songs, the cover its tile in search shows, and how its Albums view shows the songs. */
-class GenrePage(val songs: List<Song>, val coverArt: String?, val groups: dev.nori.music.ffi.library.SongGroups)
+/** A genre's or a decade's page as read (`grouped::GroupedPage`): its songs and their groups, read across once. */
+class GroupedUi(val page: dev.nori.music.ffi.library.GroupedPage, val songs: List<Song>, val groups: dev.nori.music.ffi.library.SongGroups)
 
-class GenreViewModel(app: Application) : DetailViewModel<GenrePage>(app), SongsViewChoice by SongsViewKept(app) {
+/** What the page's view shows: the view (`songs_view_shown`), its rows as asked (`GroupedPage::rows`), and its Filter's choices. */
+class GroupedShown(val view: dev.nori.music.ffi.library.SongsView, val rows: List<UInt>, val facets: LibraryFacets)
+
+/**
+ * A genre's or a decade's page: its Albums, Artists and Songs views, each with the Library's bar (an order kept
+ * per view, the Filter and Find, the page's own). The view chosen is one setting for every such page.
+ */
+abstract class GroupedViewModel(app: Application) : DetailViewModel<GroupedUi>(app) {
+    protected abstract suspend fun read(id: String): dev.nori.music.ffi.library.GroupedPage
     override fun load(id: String, source: String?) = flow {
-        val read = nori.library.genreGrouped(id)
-        emit(GenrePage(read.songs, runCatching { nori.library.genreCover(id) }.getOrNull(), read.groups))
+        val page = read(id)
+        emit(withContext(Dispatchers.IO) { GroupedUi(page, page.songs(), page.groups()) })
+    }
+
+    private val saved = nori.settings.value.listPrefs
+    private val _view = MutableStateFlow(dev.nori.music.ffi.library.songsViewSaved(saved))
+    /** The view pages of songs were left in; a page shows it where it offers it. */
+    val view: StateFlow<dev.nori.music.ffi.library.SongsView> = _view
+    private val _asks = MutableStateFlow(
+        dev.nori.music.ffi.library.SongsView.entries.associateWith { v ->
+            dev.nori.music.ffi.library.GroupedAsk(dev.nori.music.ffi.library.groupedOrderSaved(saved, v), false, emptyLibraryFilter(), "")
+        },
+    )
+    /** Each view's order, filter and Find. */
+    val asks: StateFlow<Map<dev.nori.music.ffi.library.SongsView, dev.nori.music.ffi.library.GroupedAsk>> = _asks
+
+    val shown: StateFlow<GroupedShown?> = combine(ui, _view, _asks) { load, chosen, asks ->
+        val page = (load as? Load.Ready)?.data ?: return@combine null
+        val view = dev.nori.music.ffi.library.songsViewShown(chosen, page.groups)
+        GroupedShown(view, page.page.rows(view, asks.getValue(view)), page.page.facets(view))
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    fun pickView(view: dev.nori.music.ffi.library.SongsView) {
+        _view.value = view
+        keep(listOf(dev.nori.music.ffi.library.songsViewKept(view)))
+    }
+
+    /** Order [sort] tapped in [view]: another order in its own way, the same one turned around; kept for every page's [view]. */
+    fun pickOrder(view: dev.nori.music.ffi.library.SongsView, sort: dev.nori.music.ffi.library.GroupedSort) {
+        val order = dev.nori.music.ffi.library.groupedOrderPicked(_asks.value.getValue(view).order, sort)
+        ask(view) { it.copy(order = order) }
+        keep(dev.nori.music.ffi.library.groupedOrderKept(view, order))
+    }
+
+    fun setFavorites(view: dev.nori.music.ffi.library.SongsView, on: Boolean) = ask(view) { it.copy(favorites = on) }
+    fun setFilter(view: dev.nori.music.ffi.library.SongsView, filter: LibraryFilter) = ask(view) { it.copy(filter = filter) }
+    fun setFind(view: dev.nori.music.ffi.library.SongsView, find: String) = ask(view) { it.copy(find = find) }
+
+    private fun ask(view: dev.nori.music.ffi.library.SongsView, change: (dev.nori.music.ffi.library.GroupedAsk) -> dev.nori.music.ffi.library.GroupedAsk) {
+        _asks.value = _asks.value + (view to change(_asks.value.getValue(view)))
+    }
+
+    private fun keep(prefs: List<dev.nori.music.ffi.library.ListPref>) {
+        nori.settings.update { it.copy(listPrefs = it.listPrefs + prefs.map { p -> p.key to p.value }) }
     }
 }
 
-/** A decade's songs by album and by artist, for its Albums view; its songs list reads its own pages ([SongsViewModel]). */
-class DecadeViewModel(app: Application) : DetailViewModel<dev.nori.music.ffi.library.SongGroups>(app), SongsViewChoice by SongsViewKept(app) {
-    override fun load(id: String, source: String?) = flow { emit(nori.library.decadeGroups(id.toInt())) }
+class GenreViewModel(app: Application) : GroupedViewModel(app) {
+    override suspend fun read(id: String) = nori.library.genreGrouped(id)
 }
 
-/** The view a genre's or a decade's page shows, Albums or Songs: one choice for both, kept as it was left. */
-interface SongsViewChoice {
-    /** The view pages of songs were left in (the core's `songs_view_saved`); a page shows it where it offers it (`songs_view_shown`). */
-    val songsView: StateFlow<dev.nori.music.ffi.library.SongsView>
-    fun pickSongsView(view: dev.nori.music.ffi.library.SongsView)
-}
-
-class SongsViewKept(app: Application) : SongsViewChoice {
-    private val nori = dev.nori.music.Nori.get(app)
-    private val view = MutableStateFlow(dev.nori.music.ffi.library.songsViewSaved(nori.settings.value.listPrefs))
-    override val songsView: StateFlow<dev.nori.music.ffi.library.SongsView> = view
-    override fun pickSongsView(view: dev.nori.music.ffi.library.SongsView) {
-        this.view.value = view
-        val kept = dev.nori.music.ffi.library.songsViewKept(view)
-        nori.settings.update { it.copy(listPrefs = it.listPrefs + (kept.key to kept.value)) }
-    }
+class DecadeViewModel(app: Application) : GroupedViewModel(app) {
+    override suspend fun read(id: String) = nori.library.decadeGrouped(id.toInt())
 }
 
 /** The orders of the "all songs" list; what each sorts on is the core's (`song_sorts`), its name Say's. */
@@ -960,7 +996,6 @@ class SongsViewModel(app: Application) : NoriViewModel(app) {
     private val _read = MutableStateFlow(false)
     /** The first page is in: [songs] empty is a list with none, not one still on its way. */
     val read: StateFlow<Boolean> = _read
-    private var years: IntRange? = null
     private val pages = Pager(viewModelScope)
 
     init {
@@ -971,7 +1006,6 @@ class SongsViewModel(app: Application) : NoriViewModel(app) {
         }
     }
 
-    fun setYears(range: IntRange?) { if (range != years) { years = range; reset() } }
     /** Order [s] tapped: another order in its own way, the same one turned around (the core's `sort_picked`). */
     fun pick(s: SongSort) {
         val picked = sortPicked(SortPick(_sort.value.ordinal.toUInt(), _reversed.value), s.ordinal.toUInt(), songSortDirection(s.name) != SortDirection.SHUFFLED)
@@ -995,11 +1029,9 @@ class SongsViewModel(app: Application) : NoriViewModel(app) {
         val s = _sort.value
         val turned = _reversed.value
         val st = _starred.value
-        val y = years
-        val base = _filter.value
-        val effective = if (y != null) base.copy(yearFrom = y.first.toUInt(), yearTo = y.last.toUInt()) else base
+        val filter = _filter.value
         pages.next {
-            val next = nori.library.songsListedFiltered(s.name, turned, st, effective, _songs.value.size.toUInt())
+            val next = nori.library.songsListedFiltered(s.name, turned, st, filter, _songs.value.size.toUInt())
             _songs.value = _songs.value.plus(next.songs)
             _read.value = true
             !next.exhausted

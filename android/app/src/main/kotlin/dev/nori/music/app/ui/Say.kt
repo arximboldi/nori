@@ -918,6 +918,8 @@ class Say(private val r: Resources) {
     fun songs(n: Int): String = counted(songsMade, R.plurals.songs, n)
     /** "1 album", "12 albums": under an artist's name. */
     fun albums(n: Int): String = counted(albumsMade, R.plurals.albums, n)
+    /** "1 artist", "12 artists": a genre's Artists view's pill. */
+    fun artistCount(n: Int): String = r.getQuantityString(R.plurals.artists, n, n)
     fun releases(n: Int): String = r.getQuantityString(R.plurals.releases, n, n)
     fun selected(n: Int): String = r.getString(R.string.selected_count, n)
     /** The count alone, where "12 selected" does not fit. */
@@ -1250,6 +1252,16 @@ class Say(private val r: Resources) {
     fun playlistSort(s: PlaylistSort): String = when (s) {
         PlaylistSort.BY_NAME -> name
         PlaylistSort.RECENT -> r.getString(R.string.sort_played)
+    }
+
+    /** One of the orders of a genre's or a decade's view (`grouped::grouped_sorts`): the Library lists' words. */
+    fun groupedSort(s: dev.nori.music.ffi.library.GroupedSort): String = when (s) {
+        is dev.nori.music.ffi.library.GroupedSort.Album -> albumSort(s.sort)
+        is dev.nori.music.ffi.library.GroupedSort.Song -> songSort(s.name)
+        is dev.nori.music.ffi.library.GroupedSort.Artist -> when (s.sort) {
+            dev.nori.music.ffi.library.SongArtistSort.MOST_SONGS -> songs
+            dev.nori.music.ffi.library.SongArtistSort.BY_NAME -> name
+        }
     }
 
     /** One of the genres list's orders (`browse::genre_sorts`). */
