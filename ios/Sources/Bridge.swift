@@ -24,8 +24,6 @@ struct Item {
     let seconds: Int
     let index: Int
     let count: Int
-    /// An artist of a genre's: how many of its songs are theirs (`ns`), 0 elsewhere.
-    let songs: Int
     let year: Int
     let external: Bool
     let disabled: Bool
@@ -66,7 +64,6 @@ struct Item {
         seconds = d["d"] as? Int ?? 0
         index = d["i"] as? Int ?? 0
         count = d["n"] as? Int ?? 0
-        songs = d["ns"] as? Int ?? 0
         year = d["y"] as? Int ?? 0
         external = d["x"] as? Bool ?? false
         disabled = d["disabled"] as? Bool ?? false
