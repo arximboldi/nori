@@ -7,7 +7,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use nori_core::pages::ArtistAbout;
-use nori_core::browse::{AlbumOrder, AlbumSort, HistoryAfter, LibraryFacets, LibraryFilter, LibrarySection, LibrarySort, ProfileRules, SortedList};
+use nori_core::browse::{AlbumOrder, AlbumSort, GroupedSongs, HistoryAfter, LibraryFacets, LibraryFilter, LibrarySection, LibrarySort, ProfileRules, SongsView, SortedList};
+use nori_core::pages::{SongArtist, SongGroups};
 use nori_core::paged::Paged;
 use nori_core::library::QueueOffer;
 use nori_core::offer::Offered;
@@ -566,10 +567,14 @@ pub enum Page {
     Playlist { id: String, at: PlaylistAt, known: Option<Box<nori_core::Playlist>>, detail: Load<Box<PlaylistDetail>>, editable: bool, sel: Sel, filter: Filter },
     /// One of the core's mixes, or the favorites.
     Mix { id: String, detail: Load<Box<MixSheet>>, sel: Sel },
-    /// A genre's songs, by its name.
-    Genre { name: String, songs: Load<Vec<Song>>, sel: Sel },
-    /// A decade's songs, by its first year.
-    Decade { start: u32, songs: Load<Vec<Song>>, sel: Sel },
+    /// A genre's songs, by its name, shown by album or as songs (`view`: the choice the pages of songs
+    /// were left in, [`Page::songs_view`] what this one shows of it).
+    Genre { name: String, songs: Load<GroupedSongs>, view: SongsView, sel: Sel },
+    /// A decade's songs, by its first year, shown as a genre's are.
+    Decade { start: u32, songs: Load<GroupedSongs>, view: SongsView, sel: Sel },
+    /// Every artist of a genre's or a decade's songs, A–Z, each with how many of them are theirs: the
+    /// Albums view's artists opened whole. `of`: the page they came from, by its title.
+    SongArtists { of: String, artists: Vec<SongArtist>, sel: Sel },
     /// One level of the folder tree: subfolders first, then its songs.
     Folder { id: String, source: Option<String>, detail: Load<Box<nori_core::Directory>>, sel: Sel },
     /// All of a Home shelf's entries: a library row's read a page at a time from an offset, a feed's or For
@@ -604,13 +609,13 @@ impl Page {
             Page::Decade { start, .. } => Req::Decade(*start),
             Page::Folder { id, source, .. } => Req::Folder(id.clone(), source.clone()),
             Page::Row { row, .. } => Req::Row { row: (*row)?, offset: 0 },
-            Page::Import { .. } => return None,
+            Page::SongArtists { .. } | Page::Import { .. } => return None,
         })
     }
 
     fn sel(&mut self) -> &mut Sel {
         match self {
-            Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedArtist { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Artist { sel, .. } | Page::Playlist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } | Page::Folder { sel, .. } | Page::Row { sel, .. } | Page::Import { sel, .. } => sel,
+            Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedArtist { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Artist { sel, .. } | Page::Playlist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } | Page::Folder { sel, .. } | Page::Row { sel, .. } | Page::SongArtists { sel, .. } | Page::Import { sel, .. } => sel,
         }
     }
 
@@ -622,9 +627,14 @@ impl Page {
             Page::Artist { detail, about, .. } => detail.ready().map_or(0, |d| if d.albums.is_empty() { d.songs.len() } else { artist_lines(d, about.as_deref()).len() }),
             Page::Playlist { detail, filter, .. } => detail.ready().map_or(0, |d| filter.songs(&d.songs).len()),
             Page::Mix { detail, .. } => detail.ready().map_or(0, |d| d.songs.len()),
-            Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.ready().map_or(0, Vec::len),
+            Page::Genre { songs, .. } | Page::Decade { songs, .. } => match (songs.ready(), self.songs_view()) {
+                (Some(g), Some(SongsView::Albums)) => songs_lines(&g.groups).len(),
+                (Some(g), _) => g.songs.len(),
+                (None, _) => 0,
+            },
             Page::Folder { detail, .. } => detail.ready().map_or(0, |d| d.folders.len() + d.songs.len()),
             Page::Row { items, .. } => items.len(),
+            Page::SongArtists { artists, .. } => artists.len(),
             Page::Import { review, .. } => review.ready().map_or(0, |r| r.picks.len()),
         }
     }
@@ -636,12 +646,60 @@ impl Page {
             Page::Album { detail, .. } | Page::DownloadedAlbum { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
             Page::Playlist { detail, .. } | Page::DownloadedPlaylist { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
             Page::Mix { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
-            Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.ready().map(Vec::as_slice),
+            Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.ready().map(|g| g.songs.as_slice()),
             Page::Folder { detail, .. } => detail.ready().map(|d| d.songs.as_slice()),
             Page::Artist { detail, .. } | Page::DownloadedArtist { detail, .. } => detail.ready().filter(|d| d.albums.is_empty()).map(|d| d.songs.as_slice()),
-            Page::Row { .. } | Page::Import { .. } => None,
+            Page::Row { .. } | Page::SongArtists { .. } | Page::Import { .. } => None,
         }
     }
+
+    /// The view a genre's or a decade's page shows once read (`browse::songs_view_shown`): the one its
+    /// pages were left in where its songs offer it, the songs where none is on an album.
+    pub fn songs_view(&self) -> Option<SongsView> {
+        match self {
+            Page::Genre { songs, view, .. } | Page::Decade { songs, view, .. } => songs.ready().map(|g| nori_core::browse::songs_view_shown(*view, &g.groups)),
+            _ => None,
+        }
+    }
+
+    /// The views a genre's or a decade's page offers once read, in their order; none when it shows its
+    /// songs alone.
+    pub fn songs_views(&self) -> Vec<SongsView> {
+        match self {
+            Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.ready().map_or_else(Vec::new, |g| nori_core::browse::songs_views(&g.groups)),
+            _ => Vec::new(),
+        }
+    }
+
+    /// How a genre's or a decade's page's songs group, once read.
+    pub fn song_groups(&self) -> Option<&SongGroups> {
+        match self {
+            Page::Genre { songs, .. } | Page::Decade { songs, .. } => songs.ready().map(|g| &g.groups),
+            _ => None,
+        }
+    }
+}
+
+/// How many of a genre's or a decade's artists its Albums view lists, the most songs first; its heading
+/// opens all of them, A–Z (as Home's shelves, [`HOME_ENTRIES`]).
+pub const SONG_ARTISTS_SHOWN: usize = HOME_ENTRIES;
+
+/// A line of a genre's or a decade's Albums view (`pages::SongGroups`): the artists' heading and the first
+/// of them (index into `artists`), then each album (into `albums`), then the songs on no album.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SongsLine {
+    Artists,
+    Artist(usize),
+    Album(usize),
+    Loose,
+}
+
+/// The lines of the Albums view of songs grouped as `g`.
+pub fn songs_lines(g: &SongGroups) -> Vec<SongsLine> {
+    let artists = g.artists.len().min(SONG_ARTISTS_SHOWN);
+    let head = (artists > 0).then_some(SongsLine::Artists).into_iter().chain((0..artists).map(SongsLine::Artist));
+    let loose = (g.loose > 0).then_some(SongsLine::Loose);
+    head.chain((0..g.albums.len()).map(SongsLine::Album)).chain(loose).collect()
 }
 
 /// A list's filter, typed after `/`: its text, and whether keys go to it. A row stays when the core's `Find`
@@ -2031,6 +2089,8 @@ pub enum Button {
     StatsPeriod(u8),
     /// Closes the repair notice.
     CloseRepair,
+    /// A genre's or a decade's page by album or as songs.
+    SongsView(SongsView),
 }
 
 /// Layout facts from the last frame: the full player's panel width, whether a clock shows, and the
@@ -2845,6 +2905,7 @@ impl App {
             Some(Page::Folder { .. }) => "Folder".into(),
             Some(Page::Decade { start, .. }) => format!("Decade {start}"),
             Some(Page::Row { row, .. }) => format!("HomeRow {row:?}"),
+            Some(Page::SongArtists { .. }) => "SongArtists".into(),
             Some(Page::Import { .. }) => "Import".into(),
             None => format!("{:?}", self.view),
         }
@@ -5089,6 +5150,13 @@ impl App {
                 let to = if a == Action::GroupOn { (at + 1).min(all.len() - 1) } else { at.saturating_sub(1) };
                 self.stats_choose(all[to], self.stats.source);
             }
+            Action::GroupBack | Action::GroupOn if self.page().is_some_and(|p| !p.songs_views().is_empty()) && !self.full => {
+                let p = self.page().expect("a page of songs");
+                let (views, shown) = (p.songs_views(), p.songs_view().unwrap_or(SongsView::Songs));
+                let at = views.iter().position(|v| *v == shown).unwrap_or(0);
+                let to = if a == Action::GroupOn { (at + 1).min(views.len() - 1) } else { at.saturating_sub(1) };
+                self.songs_view_pick(views[to]);
+            }
             Action::GroupBack | Action::GroupOn => {
                 // The library's section before or after, from one of them.
                 let sections = self.sections();
@@ -5559,6 +5627,14 @@ impl App {
         if let Some(p) = self.page() {
             return match p {
                 Page::Playlist { sel, filter, .. } => p.songs().and_then(|s| filter.songs(s).get(sel.at).map(|&i| Item::Song(s.to_vec(), i))),
+                Page::Genre { sel, .. } | Page::Decade { sel, .. } if p.songs_view() == Some(SongsView::Albums) => {
+                    let g = p.song_groups()?;
+                    match songs_lines(g).get(sel.at)? {
+                        SongsLine::Artist(i) => g.artists.get(*i).map(|a| Item::Artist(a.artist.clone())),
+                        SongsLine::Album(i) => g.albums.get(*i).cloned().map(Item::Album),
+                        SongsLine::Artists | SongsLine::Loose => None,
+                    }
+                }
                 Page::Album { sel, .. } | Page::DownloadedAlbum { sel, .. } | Page::DownloadedPlaylist { sel, .. } | Page::Mix { sel, .. } | Page::Genre { sel, .. } | Page::Decade { sel, .. } => p.songs().filter(|s| sel.at < s.len()).map(|s| Item::Song(s.to_vec(), sel.at)),
                 Page::Folder { detail, sel, .. } => detail.ready().and_then(|d| {
                     if sel.at < d.folders.len() {
@@ -5579,6 +5655,7 @@ impl App {
                     ArtistLine::Shelf(_) | ArtistLine::Similar => None,
                 },
                 Page::Row { items, sel, .. } => items.get(sel.at).cloned(),
+                Page::SongArtists { artists, sel, .. } => artists.get(sel.at).map(|a| Item::Artist(a.artist.clone())),
                 Page::Import { .. } => None,
             };
         }
@@ -5709,6 +5786,9 @@ impl App {
         if a == Action::Open && self.search_browsed() {
             return;
         }
+        if a == Action::Open && self.focus == Focus::Main && self.songs_line_open() {
+            return;
+        }
         if a == Action::Open && self.focus == Focus::Main && self.view == View::Downloads && self.pages.is_empty() {
             let retry = self.downloads.ready().is_some_and(|d| matches!(d.rows().get(self.downloads_sel.at), Some(DownloadRow::RetryAll)));
             if retry {
@@ -5727,7 +5807,7 @@ impl App {
             (Action::Open, Item::DownloadedPlaylist(p)) => self.open_page(Page::DownloadedPlaylist { id: p.id, source: p.source, mixed: p.mixed, detail: Load::Loading, sel: Sel::default() }),
             (Action::Open, item @ (Item::Artist(_) | Item::Playlist(_))) => self.open_known(item),
             (Action::Open, Item::Mix(m)) => self.open_page(Page::Mix { id: m.id, detail: Load::Loading, sel: Sel::default() }),
-            (Action::Open, Item::Genre(g)) => self.open_page(Page::Genre { name: g.name, songs: Load::Loading, sel: Sel::default() }),
+            (Action::Open, Item::Genre(g)) => self.open_page(Page::Genre { name: g.name, songs: Load::Loading, view: self.songs_view_saved(), sel: Sel::default() }),
             (Action::Open, Item::Folder(f)) => self.open_page(Page::Folder { id: f.id, source: f.source, detail: Load::Loading, sel: Sel::default() }),
             (Action::Enqueue | Action::PlayNext, item) => {
                 let next = a == Action::PlayNext;
@@ -6060,6 +6140,52 @@ impl App {
         self.open_page(Page::Row { title, items, row, pages, sel: Sel::default() });
     }
 
+    /// The view the pages of songs were left in (`browse::songs_view_saved`), Albums the first time.
+    fn songs_view_saved(&self) -> SongsView {
+        nori_core::browse::songs_view_saved(self.prefs.list_prefs.clone())
+    }
+
+    /// Shows genres' and decades' pages as `view` from now on: this one and those under it, and the next
+    /// one opened (kept as the settings keep a list's order). The list starts again at its top.
+    fn songs_view_pick(&mut self, view: SongsView) {
+        if self.page().and_then(Page::songs_view) == Some(view) || self.page().is_none_or(|p| !p.songs_views().contains(&view)) {
+            return self.dirty = false;
+        }
+        for p in &mut self.pages {
+            if let Page::Genre { view: v, .. } | Page::Decade { view: v, .. } = p {
+                *v = view;
+            }
+        }
+        if let Some(p) = self.page_mut() {
+            *p.sel() = Sel::default();
+        }
+        self.cmds.push(Cmd::Keep(nori_core::browse::songs_view_kept(view)));
+    }
+
+    /// Enter on an Albums view's line that is not an artist or an album: its artists' heading opens them
+    /// all, A–Z; the songs on no album show the Songs view, where they are. False on any other line.
+    fn songs_line_open(&mut self) -> bool {
+        let Some(p @ (Page::Genre { sel, .. } | Page::Decade { sel, .. })) = self.page() else { return false };
+        let Some(g) = p.song_groups().filter(|_| p.songs_view() == Some(SongsView::Albums)) else { return false };
+        match songs_lines(g).get(sel.at) {
+            Some(SongsLine::Artists) => {
+                let of = match p {
+                    Page::Decade { start, .. } => crate::text::decade(*start),
+                    Page::Genre { name, .. } => name.clone(),
+                    _ => String::new(),
+                };
+                let artists = nori_core::pages::song_artists_by_name(g.artists.clone());
+                self.open_page(Page::SongArtists { of, artists, sel: Sel::default() });
+                true
+            }
+            Some(SongsLine::Loose) => {
+                self.songs_view_pick(SongsView::Songs);
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// A song picked from a list, per the `tap_action` setting (not offered here; default PlayList).
     fn tap(&mut self, songs: Vec<Song>, i: usize) {
         match self.effective.tap_action {
@@ -6088,7 +6214,7 @@ impl App {
                 Page::Genre { name, .. } => PageOrigin::new(OriginKind::Genre, name.as_str()),
                 Page::Decade { .. } => PageOrigin::new(OriginKind::Songs, ""),
                 Page::Folder { id, source, .. } => PageOrigin::of(OriginKind::Folder, id.as_str(), source.clone()),
-                Page::Row { .. } | Page::Import { .. } => return None,
+                Page::Row { .. } | Page::SongArtists { .. } | Page::Import { .. } => return None,
             });
         }
         match self.view {
@@ -6122,7 +6248,7 @@ impl App {
                 self.typed();
             }
             Browsed::Genres => self.go(View::Genres),
-            Browsed::Decade(start) => self.open_page(Page::Decade { start, songs: Load::Loading, sel: Sel::default() }),
+            Browsed::Decade(start) => self.open_page(Page::Decade { start, songs: Load::Loading, view: self.songs_view_saved(), sel: Sel::default() }),
         }
         true
     }
@@ -6218,7 +6344,7 @@ impl App {
             Page::DownloadedPlaylist { .. } | Page::Genre { .. } | Page::Decade { .. } => PageKind::Playlist { imported: false },
             Page::Folder { .. } => PageKind::Album,
             Page::Mix { detail, .. } => PageKind::Mix { refreshable: detail.ready().is_some_and(|m| m.refreshable) },
-            Page::Row { .. } | Page::Import { .. } => return Vec::new(),
+            Page::Row { .. } | Page::SongArtists { .. } | Page::Import { .. } => return Vec::new(),
         };
         if matches!(page, Page::Artist { detail: Load::Loading | Load::Idle | Load::Failed(_), .. } | Page::DownloadedArtist { detail: Load::Loading | Load::Idle | Load::Failed(_), .. }) {
             return Vec::new();
@@ -6258,7 +6384,7 @@ impl App {
             Page::Genre { name, .. } => Some(Fetch::Genre(name.clone())),
             Page::Decade { start, .. } => Some(Fetch::Decade(*start)),
             Page::Folder { id, source, .. } => Some(Fetch::Folder(id.clone(), source.clone())),
-            Page::Row { .. } | Page::Import { .. } => None,
+            Page::Row { .. } | Page::SongArtists { .. } | Page::Import { .. } => None,
         };
         match a {
             PageAction::Download { act: DownloadAct::Remove } => {
@@ -7047,6 +7173,7 @@ impl App {
             Button::Resume => self.take_offer(true),
             Button::Dismiss => self.take_offer(false),
             Button::CloseRepair => self.close_repair(),
+            Button::SongsView(v) => self.songs_view_pick(v),
         }
     }
 

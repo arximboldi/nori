@@ -5321,13 +5321,133 @@ fn genres_list_and_open_their_songs() {
     key(&mut a, KeyCode::Down);
     key(&mut a, KeyCode::Enter);
     assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Genre("Rock".into()))));
-    a.handle(Msg::Data(Req::Genre("Rock".into()), Ok(Data::Genre(vec![song("r1", "Paper Moon", 200), song("r2", "Glass Harbour", 180)]))));
+    let songs = vec![song("r1", "Paper Moon", 200), song("r2", "Glass Harbour", 180)];
+    let groups = nori_core::pages::song_groups(&songs);
+    a.handle(Msg::Data(Req::Genre("Rock".into()), Ok(Data::Genre(nori_core::browse::GroupedSongs { songs, groups }))));
     let s = draw(&mut a, 120, 36);
     assert!(s.contains("Rock") && s.contains("Paper Moon") && s.contains("2 songs"), "{s}");
+    assert!(!s.contains("albums, songs") && !s.contains("0 albums"), "songs on no album: no choice of views, the songs as they were:\n{s}");
     dump("genre", &s);
     key(&mut a, KeyCode::Enter);
     let Some(Cmd::Play { songs, start: 0, from: Some(from), .. }) = a.cmds.last() else { panic!("{:?}", a.cmds.last()) };
     assert_eq!((songs.len(), from.kind, from.id.as_str()), (2, nori_core::OriginKind::Genre, "Rock"));
+}
+
+/// A genre's songs by album and by artist (`pages::song_groups`): two from John Coltrane's Giant Steps, one
+/// from Miles Davis's Kind of Blue, one on no album.
+fn grouped_genre() -> nori_core::browse::GroupedSongs {
+    let s = |id: &str, title: &str, artist: &str, album: Option<(&str, &str)>| Song {
+        id: id.into(),
+        title: title.into(),
+        artist: artist.into(),
+        artist_id: Some(format!("ar-{}", artist.to_lowercase().replace(' ', "-"))),
+        album_id: album.map(|(id, _)| id.into()),
+        album: album.map_or_else(String::new, |(_, name)| name.into()),
+        duration: 300,
+        ..Default::default()
+    };
+    let songs = vec![
+        s("s1", "So What", "Miles Davis", Some(("al-kind", "Kind of Blue"))),
+        s("s2", "Giant Steps", "John Coltrane", Some(("al-giant", "Giant Steps"))),
+        s("s3", "Naima", "John Coltrane", Some(("al-giant", "Giant Steps"))),
+        s("s4", "Bootleg Blues", "John Coltrane", None),
+    ];
+    let groups = nori_core::pages::song_groups(&songs);
+    nori_core::browse::GroupedSongs { songs, groups }
+}
+
+/// A genre's page opens on its albums, as Android's: the views say what each holds, its artists come the
+/// most songs first, then its albums, then its songs on no album. Enter opens an album's page, the artists'
+/// heading all of them A–Z; `]` shows the songs, and the choice is kept for the next genre's page.
+#[test]
+fn a_genres_page_shows_its_albums_until_left_on_its_songs() {
+    use nori_core::browse::SongsView;
+    let mut a = app();
+    a.go(View::Genres);
+    let tile = nori_core::browse::GenreTile { name: "Jazz".into(), song_count: 4, cover_art: None };
+    a.handle(Msg::Data(Req::Genres, Ok(Data::Genres(vec![tile]))));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Genre("Jazz".into()))));
+    a.handle(Msg::Data(Req::Genre("Jazz".into()), Ok(Data::Genre(grouped_genre()))));
+    let s = draw(&mut a, 120, 36);
+    dump("genre-albums", &s);
+    let caption = s.lines().find(|l| l.contains("2 albums")).unwrap_or_else(|| panic!("the views in the caption's place:\n{s}"));
+    assert!(caption.contains("4 songs"), "{s}");
+    let at = |w: &str| s.find(w).unwrap_or_else(|| panic!("{w} in {s}"));
+    assert!(at("Artists") < at("John Coltrane") && at("John Coltrane") < at("Miles Davis") && at("Miles Davis") < at("Kind of Blue"), "the most songs first, then the albums:\n{s}");
+    assert!(at("Kind of Blue") < at("Songs without an album"), "{s}");
+    assert!(s.lines().any(|l| l.contains("John Coltrane") && l.contains("3 songs")), "{s}");
+    assert!(s.lines().any(|l| l.contains("Songs without an album") && l.contains('1')), "{s}");
+    assert!(!s.contains("So What") && s.contains("albums, songs"), "the albums, not the songs; [ ] in the keys:\n{s}");
+
+    // Enter on an album opens its whole page; back, the view is as it was.
+    for _ in 0..3 {
+        key(&mut a, KeyCode::Down);
+    }
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.cmds.last(), Some(&Cmd::Load(Req::Album("al-kind".into(), None))));
+    key(&mut a, KeyCode::Esc);
+    assert_eq!(a.page().and_then(crate::app::Page::songs_view), Some(SongsView::Albums));
+
+    // The artists' heading opens them all, A–Z, each with their songs here; Enter on one opens their page.
+    key(&mut a, KeyCode::Char('g'));
+    key(&mut a, KeyCode::Enter);
+    let s = draw(&mut a, 120, 36);
+    dump("genre-artists", &s);
+    assert!(s.find("John Coltrane").zip(s.find("Miles Davis")).is_some_and(|(j, m)| j < m) && s.contains("2 artists"), "{s}");
+    assert!(s.lines().any(|l| l.contains("Miles Davis") && l.contains("1 song")), "{s}");
+    key(&mut a, KeyCode::Down);
+    key(&mut a, KeyCode::Enter);
+    assert!(a.cmds.contains(&Cmd::Load(Req::Artist("ar-miles-davis".into(), None))), "{:?}", a.cmds);
+    key(&mut a, KeyCode::Esc);
+    key(&mut a, KeyCode::Esc);
+
+    // ] shows the songs, as the page listed them before, and keeps the choice.
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char(']'));
+    assert_eq!(a.cmds, [Cmd::Keep(nori_core::browse::songs_view_kept(SongsView::Songs))]);
+    let s = draw(&mut a, 120, 36);
+    dump("genre-songs", &s);
+    assert!(s.contains("So What") && s.contains("Bootleg Blues") && !s.contains("Songs without an album"), "{s}");
+    key(&mut a, KeyCode::Enter);
+    let Some(Cmd::Play { songs, start: 0, .. }) = a.cmds.last() else { panic!("{:?}", a.cmds.last()) };
+    assert_eq!(songs.len(), 4, "a song plays from the genre's songs");
+
+    // The settings keep it (as the runner does): the next genre's page opens on the songs.
+    let kept = nori_core::browse::songs_view_kept(SongsView::Songs);
+    a.prefs.list_prefs.insert(kept.key, kept.value);
+    key(&mut a, KeyCode::Esc);
+    key(&mut a, KeyCode::Enter);
+    a.handle(Msg::Data(Req::Genre("Jazz".into()), Ok(Data::Genre(grouped_genre()))));
+    assert_eq!(a.page().and_then(crate::app::Page::songs_view), Some(SongsView::Songs));
+
+    // [ goes back to the albums; the songs on no album show the songs again.
+    key(&mut a, KeyCode::Char('['));
+    assert_eq!(a.page().and_then(crate::app::Page::songs_view), Some(SongsView::Albums));
+    key(&mut a, KeyCode::Char('G'));
+    key(&mut a, KeyCode::Enter);
+    assert_eq!(a.page().and_then(crate::app::Page::songs_view), Some(SongsView::Songs));
+
+    // Play and Shuffle play every song, whichever the view.
+    key(&mut a, KeyCode::Char('['));
+    key(&mut a, KeyCode::Char('x'));
+    let Some(Cmd::Play { songs, start: 0, shuffle: false, .. }) = a.cmds.last() else { panic!("{:?}", a.cmds.last()) };
+    assert_eq!(songs.len(), 4);
+}
+
+/// A decade's page offers the same views as a genre's, on the same setting.
+#[test]
+fn a_decades_page_shows_its_albums_as_a_genres_does() {
+    use nori_core::browse::SongsView;
+    let mut a = app();
+    a.open_page(crate::app::Page::Decade { start: 1950, songs: crate::app::Load::Loading, view: SongsView::Albums, sel: Default::default() });
+    a.handle(Msg::Data(Req::Decade(1950), Ok(Data::Decade(grouped_genre()))));
+    let s = draw(&mut a, 120, 36);
+    assert!(s.contains("1950s") && s.contains("2 albums") && s.contains("Kind of Blue") && !s.contains("So What"), "{s}");
+    a.cmds.clear();
+    key(&mut a, KeyCode::Char(']'));
+    assert_eq!(a.cmds, [Cmd::Keep(nori_core::browse::songs_view_kept(SongsView::Songs))]);
+    assert!(draw(&mut a, 120, 36).contains("So What"));
 }
 
 /// An empty search offers what Android's does: the recent searches, the biggest genres and a way to all of

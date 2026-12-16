@@ -1621,6 +1621,11 @@ pub mod hints {
     pub const HISTORY: Hints = &[("enter", "play"), ("m", "menu"), ("#", "listening stats"), ("c", "clear"), ("?", "keys")];
     pub const STATS: Hints = &[("[ ]", "period"), ("*", "this device, all devices"), ("↑ ↓", "scroll"), ("esc", "back"), ("?", "keys")];
     pub const PAGE: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("X", "shuffle"), ("f", "favorite"), ("esc", "back"), ("?", "keys")];
+    /// A genre's or a decade's page that offers its albums or its songs, in the one and the other.
+    pub const ALBUMS_PAGE: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play all"), ("X", "shuffle"), ("[ ]", "albums, songs"), ("esc", "back"), ("?", "keys")];
+    pub const SONGS_PAGE: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("X", "shuffle"), ("[ ]", "albums, songs"), ("esc", "back"), ("?", "keys")];
+    /// A page of artists (a genre's, A–Z).
+    pub const ARTISTS_PAGE: Hints = &[("enter", "open"), ("m", "menu"), ("esc", "back"), ("?", "keys")];
     pub const FILTERED_PAGE: Hints = &[("enter", "play"), ("m", "menu"), ("x", "play all"), ("/", "filter"), ("esc", "back"), ("?", "keys")];
     pub const ARTISTS: Hints = &[("enter", "open"), ("m", "menu"), ("x", "play"), ("[ ]", "section"), ("/", "filter"), ("?", "keys")];
     pub const FILTERING: Hints = &[("enter", "keep"), ("esc", "clear"), ("ctrl u", "clear text"), ("/", "search, when empty")];

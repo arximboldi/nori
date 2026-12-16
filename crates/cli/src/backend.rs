@@ -310,9 +310,11 @@ pub enum Data {
     /// The listening stats, and how the server account's plays stood when asked for.
     Stats(Box<nori_core::browse::StatsPage>, Option<nori_core::browse::ServerHistory>),
     Genres(Vec<nori_core::browse::GenreTile>),
-    Genre(Vec<Song>),
+    /// A genre's songs, and how its Albums view shows them.
+    Genre(nori_core::browse::GroupedSongs),
     Browse(crate::app::SearchBrowse),
-    Decade(Vec<Song>),
+    /// A decade's songs, and how its Albums view shows them.
+    Decade(nori_core::browse::GroupedSongs),
     Folders(Vec<nori_core::Artist>),
     Folder(Box<nori_core::Directory>),
     DownloadsSize(i64),
@@ -682,8 +684,8 @@ fn data_of(got: PageGot, editable: &dyn Fn(&nori_core::Playlist) -> bool, core: 
         }
         PageGot::Mix(m) => Data::Mix(m),
         PageGot::Genres(v) => Data::Genres(v),
-        PageGot::Genre { songs, .. } => Data::Genre(songs),
-        PageGot::Decade { songs, .. } => Data::Decade(songs),
+        PageGot::Genre { songs, groups, .. } => Data::Genre(nori_core::browse::GroupedSongs { songs, groups }),
+        PageGot::Decade { songs, groups } => Data::Decade(nori_core::browse::GroupedSongs { songs, groups }),
         PageGot::Folders(v) => Data::Folders(v),
         PageGot::Folder(d) => Data::Folder(d),
         // Asked for by `Req::Browse` alone, which reads the recent searches with them.
